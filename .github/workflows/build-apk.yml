@@ -21,6 +21,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive   # translations live in the l10n submodule
+      - name: Prepare fixed debug keystore
+        # Without this, every build would generate a random debug.keystore on the
+        # ephemeral runner, so every APK would have a different signature:
+        # installing a new build would fail signature verification and drop the
+        # root grant (KernelSU/Magisk record grants by signature).
+        run: |
+          mkdir -p $HOME/.android
+          echo "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" | base64 -d > $HOME/.android/debug.keystore
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
