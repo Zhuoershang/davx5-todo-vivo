@@ -1,0 +1,39 @@
+name: Build debug APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JAVA_VERSION: 21   # keep in sync with gradle/gradle-daemon-jvm.properties
+
+jobs:
+  build:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive   # translations live in the l10n submodule
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+      - uses: gradle/actions/setup-gradle@v6.4.1
+
+      - name: Build
+        run: ./gradlew app-ose:assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: davx5-todo-vivo-debug-apk
+          path: app-ose/build/outputs/apk/ose/debug/*.apk
+          retention-days: 30
+          if-no-files-found: error
