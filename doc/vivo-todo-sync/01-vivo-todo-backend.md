@@ -2,6 +2,12 @@
 
 > 来源：取件码助手（Caldav-For-Vivo）4.4.0 的 vivo 适配，`docs/21-vivo-todo.md`。
 > 用标记法在 **vivo V2606A / OriginOS 6 / Android 17** 真机直接命中，不是猜测。
+>
+> **2026-12-16 更新**：另一台 vivo 真机的完整库实测（[05](05-device-db-analysis.md)）
+> 证实本文全部结论，并大幅扩展了认知——`Todos` 其实是完整任务模型
+> （`description`/`location`/`priority`/`rrule`/例外实例/`sync_data1-10`）、
+> journal 模式（非 WAL）、软删有触发器级联。**字段级细节以 05 为准**，本文保留
+> 取件码项目的历史贡献（INSERT 模板与写入链路的真机验证）。
 
 ## 1. 待办在哪
 

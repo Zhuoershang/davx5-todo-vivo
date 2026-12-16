@@ -39,15 +39,24 @@ Provider 放在 fork 的 App 自身内（同一 APK）：`ProviderName.VivoTodo`
 
 ## 2. 字段映射（VTODO ↔ Todos）
 
+> 2026-12-16 真机实测更新（[05](05-device-db-analysis.md)）：`Todos` 表有
+> `description` / `location` / `priority` / `due_date` 独立列，**不需要把一切都塞进
+> `title`**——映射比预期干净得多。
+
 | Todos 列 | OpenTasks 契约 / VTODO | 说明 |
 |---|---|---|
-| `_sync_id` | `_ID` / `UID` | **对账锚点**：天然稳定、全局唯一，与 DAVx5 的 UID 语义对齐 |
-| `title` | `SUMMARY`（+ 备注进 `DESCRIPTION`） | vivo 待办只有单行正文 |
-| `status` 0/1 | `STATUS:NEEDS-ACTION` / `COMPLETED` | 01 文档真机语义；完成另写 `completed_date` ↔ `COMPLETED` 时刻 |
+| `_sync_id` | `UID` | **对账锚点**。真机实测：vivo 原生 CalDAV 在 Events 里存 href、DAVx5 存纯 UID——我们跟随 DAVx5 习惯存 **CalDAV UID**；表级 `UNIQUE(_sync_id, calendar_id)` 约束兜底唯一性 |
+| `title` | `SUMMARY` | 单行标题 |
+| `description` | `DESCRIPTION` | 独立描述列（真机实测，05 §2） |
+| `location` | `LOCATION` | 独立地点列（真机实测） |
+| `priority` | `PRIORITY` | 独立优先级列 |
+| `due_date` | `DUE` | 毫秒时间戳 |
+| `status` 0/1 | `STATUS:NEEDS-ACTION` / `COMPLETED` | 完成另写 `completed_date`（毫秒）↔ `COMPLETED` 时刻 |
 | `sort_order` | 排序列 | 取未完成 MAX+1（上游已验证的水位算法） |
 | `modified` | `LAST-MODIFIED` / `SYNC2`(脏标记) | 增量对账依据 |
-| `deleted` | 删除传播 | 软删=1 → DAVx5 视为本地删除 → 服务器 DELETE；反向同理 |
-| `calendar_id` | （列表归属） | 见下"任务列表虚拟化" |
+| `deleted` | 删除传播 | **一条 `UPDATE Todos SET deleted=1` 即可**——子待办/实例/提醒的级联清理由触发器完成（05 §2.3） |
+| `sync_data5+` | etag / 服务器元数据 | **避开 `sync_data2/3/4`（vivo 云同步占用，真机实证）**；`sync_data1` 保守起见也不用 |
+| `calendar_id` | （列表归属） | 落点：`com.vivo.todo` 的 LOCAL 日历（真机 id=19，与用户手动待办同列表，见 05 §3） |
 
 ## 3. 关键难点与对策
 
@@ -61,7 +70,12 @@ OpenTasks 契约有"任务列表（TaskLists）"实体且按 Android 账户隔�
 1. **单一虚拟列表**：`VivoTodoProvider` 对 TaskLists 的 query 恒返回一行虚拟列表
    （`account_name` = DAVx5 账号名，`SYNC1` = 服务器任务集合 URL）；
    create/update/delete 做成幂等 no-op（或仅更新内存/设置态）。所有任务 CRUD
-   都落到 `Todos` 表，`calendar_id` 按上游已验证的 COALESCE 探测取当前真实值。
+   都落到 `Todos` 表，`calendar_id` 挂 `com.vivo.todo` 的 LOCAL 日历（真机 id=19，
+   [05](05-device-db-analysis.md) §3）——与用户手动建的待办同列表，vivo 日历 App
+   的"待办"视图直接可见；`calendar_id` 按上游已验证的 COALESCE 探测取当前真实值。
+   **真机实证支撑**：设备上没有任何任务 App（OpenTasks/Tasks.org/jtx 均未安装），
+   fork 装上后 `VivoTodo` 是唯一任务提供器，`TasksAppWatcher` 自动选中、零竞争；
+   用户已在用 DAVx5 原版连 fncal-workers（升级/共存路径清晰）。
 2. （不推荐）映射 `Calendars` 表真实行：把"待办所在日历"暴露成列表——多了一层
    真实状态要双向维护，且 vivo 升级改 `Calendars` 结构的攻击面更大。
 

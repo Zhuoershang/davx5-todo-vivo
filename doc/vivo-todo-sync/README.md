@@ -9,6 +9,7 @@
 | [02-davx5-task-architecture.md](02-davx5-task-architecture.md) | DAVx5 的任务同步架构：ProviderName 枚举、synctools 存储层、mapping 层、同步引擎，以及"为什么必须 fork" |
 | [03-integration-proposal.md](03-integration-proposal.md) | 集成方案：推荐架构、字段映射、分层实施计划（P0–P3）、难点与风险、备选路线对比 |
 | [04-provider-vs-direct-sql.md](04-provider-vs-direct-sql.md) | 技术决策：为什么"新写 ContentProvider 桥接"而不是"改造 DAVx5 直接读写数据库文件"；两条路径的改动面、优劣与工作清单 |
+| [05-device-db-analysis.md](05-device-db-analysis.md) | **真机数据库实测（2026-12-16）**：`Todos` 完整 DDL 与任务子系统全景、触发器级联、"vivo 原生 CalDAV 不同步待办"的结构性实锤、账号格局与 DAVx5 存储对照 |
 
 ## 范围界定：只做待办，不做日程
 
