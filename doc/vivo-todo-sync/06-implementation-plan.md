@@ -76,8 +76,24 @@
 
 ## 构建与验证计划（用户指示：核心功能完成后询问构建）
 
-1. push 本分支 → GitHub Actions 产 debug APK（上游 workflow 在 fork 自动可用，未验证）
-2. 真机安装（覆盖/并存策略：用户已装 DAVx5 原版连 fncal-workers）
-3. 授权 root（Magisk/KernelSU 给 DAVx5 fork）
-4. 添加账户 → 选"vivo 待办"任务 App → 同步任务日历
-5. 验收 P1/P2 清单
+**构建已通（2026-12-16）**：GitHub Actions 双 workflow 全绿——
+
+- `Build debug APK`（自建 `.github/workflows/build-apk.yml`，push main 触发，产出
+  artifact `davx5-todo-vivo-debug-apk`）
+- `Tests`（上游全套：Compile / Lint / 单元测试 / 模拟器 instrumented 测试）
+
+CI 抓到并修复的问题（本机无 kotlinc 无法本地验证的类别）：
+
+1. `TasksAppManager.getDataStore` when 分支不穷尽（加 VivoTodo 枚举后）
+2. 字符串模板 `$calendarIdExpr()` / `$syncId=` 误写
+3. `Process.isAlive` / `destroyForcibly` 为 API 26+（minSdk 24）→ `exitValue()` 探活 +
+   `destroy()`
+
+### 真机验证步骤
+
+1. 安装 debug APK（`at.bitfire.davdroid` 包名，与 DAVx5 原版同包名：覆盖安装会顶替
+   原版、数据保留；并存测试需后续改包名变体）
+2. 首次运行授权 root（Magisk/KernelSU 弹窗一次，建议永久记住）
+3. 添加账户（或沿用原版已有账户）→ 任务 App 选"vivo 待办"（设备无其他任务 App
+   时自动选中）→ 同步 fncal-workers 的任务日历
+4. 验收清单见上文 P1/P2 表
