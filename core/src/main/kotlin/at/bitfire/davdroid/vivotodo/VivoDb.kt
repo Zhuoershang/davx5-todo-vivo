@@ -257,7 +257,7 @@ object VivoDb {
                     logger.fine("vivo root shell started via $suBin")
                     return newShell
                 }
-                process.destroyForcibly()
+                process.destroy()
             } catch (e: Exception) {
                 logger.log(Level.FINE, "su via $suBin failed", e)
             }
@@ -268,7 +268,7 @@ object VivoDb {
     @Synchronized
     fun destroyShell() {
         shell.getAndSet(null)?.let {
-            try { it.process.destroyForcibly() } catch (ignored: Exception) {}
+            try { it.process.destroy() } catch (ignored: Exception) {}
         }
     }
 
