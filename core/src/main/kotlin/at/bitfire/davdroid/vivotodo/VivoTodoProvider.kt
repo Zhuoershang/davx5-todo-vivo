@@ -244,7 +244,7 @@ class VivoTodoProvider : ContentProvider() {
             syncState = values.getAsString(TaskContract.TaskLists.SYNC_VERSION)
         )
         saveList(row)
-        logger.info("created virtual task list #${row.id} for $accountName ($syncId=${row.syncId})")
+        logger.info("created virtual task list #${row.id} for $accountName (collectionSyncId=${row.syncId})")
         return taskListUri(row.id)
     }
 

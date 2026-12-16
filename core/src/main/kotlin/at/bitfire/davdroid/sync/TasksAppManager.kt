@@ -138,7 +138,8 @@ class TasksAppManager @Inject constructor(
     fun getDataStore(): LocalDataStore<*>? {
         val provider = currentProvider() ?: return null
         return when (provider) {
-            ProviderName.TasksOrg, ProviderName.OpenTasks -> localTaskListStoreFactory.create(provider)
+            ProviderName.TasksOrg, ProviderName.OpenTasks, ProviderName.VivoTodo ->
+                localTaskListStoreFactory.create(provider)
             ProviderName.JtxBoard -> localJtxCollectionStore.get()
         }
     }

@@ -220,7 +220,7 @@ object VivoSchema {
             else
                 null)
 
-        putExpr("calendar_id", "($calendarIdExpr())")
+        putExpr("calendar_id", "(${calendarIdExpr()})")
         putExpr("sort_order", "(SELECT COALESCE(MAX(sort_order),0)+1 FROM Todos WHERE deleted=0)")
         put("is_all_day", if (due != null && due % 86400000L == 0L) 1 else 0)
         put("time_zone", values.getAsString(Tasks.TZ) ?: "UTC")
