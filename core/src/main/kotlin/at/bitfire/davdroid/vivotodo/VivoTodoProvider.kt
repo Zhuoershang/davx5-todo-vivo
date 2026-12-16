@@ -65,6 +65,9 @@ class VivoTodoProvider : ContentProvider() {
         private const val KEY_NEXT_ID = "next_list_id"
         private const val KEY_LIST_PREFIX = "list_"
 
+        /** Known-row bookkeeping for tombstones: uid -> {file, list, title}. */
+        private const val KNOWN_PREFS = "vivotodo_known_rows"
+
         private val logger = Logger.getLogger(VivoTodoProvider::class.java.name)
     }
 
@@ -304,14 +307,81 @@ class VivoTodoProvider : ContentProvider() {
         val result = mutableListOf<ContentValues>()
         val rows = runSql(appContext,
             "SELECT ${VivoSchema.COLUMNS.joinToString()} FROM Todos;")
+        val seen = mutableSetOf<String>()
         for (json in rows) {
             // sqlite3 -json objects have column names as keys (order not guaranteed)
             val values = VivoSchema.COLUMNS.map { col ->
                 if (json.isNull(col)) null else json.optString(col)
             }
-            result += taskRowToContentValues(VivoSchema.COLUMNS, values, defaultListId)
+            val row = taskRowToContentValues(VivoSchema.COLUMNS, values, defaultListId)
+            result += row
+            row.getAsString(Tasks._UID)?.let { seen += it }
         }
+        reconcileDeletedRows(result, seen)
         return result
+    }
+
+    /**
+     * vivo deletes tasks physically (no deleted=1 rows remain), which is why
+     * the sync engine's soft-delete detection never sees them. We keep the set
+     * of known UIDs in the Provider's preferences; UIDs that have vanished from
+     * the table are turned into tombstone rows (deleted=1) so that the sync
+     * engine can propagate the deletion to the server. Once the deletion has
+     * been uploaded, the engine calls back into [delete], which removes the
+     * tombstone row (see [deleteTaskRow]).
+     */
+    private fun reconcileDeletedRows(currentRows: MutableList<ContentValues>, seenUids: Set<String>) {
+        val knownPrefs = appContext.getSharedPreferences(KNOWN_PREFS, Context.MODE_PRIVATE)
+        val known: JSONObject = try {
+            JSONObject(knownPrefs.getString("known", "{}") ?: "{}")
+        } catch (e: Exception) {
+            JSONObject()
+        }
+
+        // insert tombstones for rows that vanished since the last query
+        val nowExpr = "strftime('%s','now')*1000"
+        val insertions = StringBuilder()
+        val newTombstones = mutableListOf<ContentValues>()
+        for (uid in known.keys()) {
+            if (uid in seenUids) continue
+            val info = known.optJSONObject(uid) ?: continue
+            val file = info.optString("file").takeIf { it.isNotEmpty() }
+            val listId = info.optLong("list", -1L)
+            val title = info.optString("title", "")
+            // re-insert as a tombstone so that the sync engine picks it up as deleted
+            insertions.append(
+                "INSERT INTO Todos (title, calendar_id, status, sort_order, is_all_day, created, modified, deleted, _sync_id, dirty, sync_data5, sync_data8)" +
+                        " VALUES ('" + title.replace("'", "''") + "'," +
+                        " (SELECT _id FROM Calendars WHERE account_name='${VivoSchema.VIVO_CALENDAR_ACCOUNT}' AND deleted=0 ORDER BY _id LIMIT 1)," +
+                        " 0, 0, 1, $nowExpr, $nowExpr, 1, '$uid', 0," +
+                        (file?.let { "'${it.replace("'", "''")}'" } ?: "NULL") + "," +
+                        (if (listId > 0) listId.toString() else "NULL") + ");\n")
+            val row = ContentValues()
+            row.put(Tasks._UID, uid)
+            row.put(Tasks._SYNC_ID, file)
+            row.put(Tasks.LIST_ID, listId.takeIf { it > 0 })
+            row.put(Tasks._DELETED, 1)
+            row.put(Tasks._DIRTY, 0)
+            newTombstones += row
+        }
+        if (insertions.isNotEmpty()) {
+            runSql(appContext, insertions.toString())
+            currentRows += newTombstones
+            logger.info("inserted ${newTombstones.size} tombstone(s) for physically deleted todos: " +
+                    newTombstones.joinToString { it.getAsString(Tasks._UID) ?: "?" })
+        }
+
+        // remember all rows currently in the table (incl. tombstones) as known
+        val newKnown = JSONObject()
+        for (row in currentRows) {
+            val uid = row.getAsString(Tasks._UID) ?: continue
+            val file = row.getAsString(Tasks._SYNC_ID)
+            newKnown.put(uid, JSONObject()
+                .put("file", file ?: "")
+                .put("list", row.getAsLong(Tasks.LIST_ID) ?: -1L)
+                .put("title", row.getAsString(Tasks.TITLE) ?: ""))
+        }
+        knownPrefs.edit().putString("known", newKnown.toString()).apply()
     }
 
     private fun taskRowToContentValues(vivoColumns: Array<String>, values: List<String?>, defaultListId: Long): ContentValues {
@@ -415,7 +485,22 @@ class VivoTodoProvider : ContentProvider() {
     }
 
     private fun deleteTaskRow(id: Long) {
-        runSql(appContext, VivoSchema.softDelete(id))
+        // If the row is a tombstone (already deleted=1), the sync engine has
+        // just finished uploading the deletion to the server – remove it
+        // completely and forget it, otherwise it would be re-inserted as a
+        // tombstone on the next reconciliation.
+        val existing = runSql(appContext, VivoSchema.selectById(id))
+        val alreadyDeleted = existing.isNotEmpty() &&
+                existing.first().optString("deleted") == "1"
+        if (alreadyDeleted) {
+            runSql(appContext, "DELETE FROM Todos WHERE _id=$id;")
+            val uid = existing.first().optString("_sync_id")
+            if (uid.isNotEmpty())
+                appContext.getSharedPreferences(KNOWN_PREFS, Context.MODE_PRIVATE)
+                    .edit().remove("known").apply()   // rebuilt on next query
+            logger.fine("removed tombstone #$id (uid=$uid)")
+        } else
+            runSql(appContext, VivoSchema.softDelete(id))
     }
 
     private fun deleteTasks(selection: String?, selectionArgs: Array<String>?): Int {
