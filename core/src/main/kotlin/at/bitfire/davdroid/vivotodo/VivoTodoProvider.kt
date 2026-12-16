@@ -304,14 +304,17 @@ class VivoTodoProvider : ContentProvider() {
         val result = mutableListOf<ContentValues>()
         val rows = runSql(appContext,
             "SELECT ${VivoSchema.COLUMNS.joinToString()} FROM Todos;")
-        for (columns in rows) {
-            if (columns.size < VivoSchema.COLUMNS.size) continue
-            result += taskRowToContentValues(VivoSchema.COLUMNS, columns, defaultListId)
+        for (json in rows) {
+            // sqlite3 -json objects have column names as keys (order not guaranteed)
+            val values = VivoSchema.COLUMNS.map { col ->
+                if (json.isNull(col)) null else json.optString(col)
+            }
+            result += taskRowToContentValues(VivoSchema.COLUMNS, values, defaultListId)
         }
         return result
     }
 
-    private fun taskRowToContentValues(vivoColumns: Array<String>, values: List<String>, defaultListId: Long): ContentValues {
+    private fun taskRowToContentValues(vivoColumns: Array<String>, values: List<String?>, defaultListId: Long): ContentValues {
         val row = ContentValues()
         for ((idx, vivoCol) in vivoColumns.withIndex()) {
             val raw = values.getOrNull(idx)?.takeIf { it.isNotEmpty() }
@@ -386,8 +389,12 @@ class VivoTodoProvider : ContentProvider() {
     private fun insertTask(uri: Uri, values: ContentValues): Uri {
         val sql = VivoSchema.insert(appContext, values)
         val rows = runSql(appContext, sql)
-        val id = rows.lastOrNull()?.firstOrNull()?.toLongOrNull()
-            ?: throw IllegalStateException("could not determine inserted todo row id")
+        // the trailing statement is "SELECT last_insert_rowid()"; its JSON object
+        // has exactly one key (the expression text) with the new row id
+        val id = rows.lastOrNull()?.let { row ->
+            val key = row.keys().next()
+            row.opt(key)?.toString()?.toLongOrNull()
+        } ?: throw IllegalStateException("could not determine inserted todo row id")
         logger.fine("inserted todo #$id (uid=${values.getAsString(Tasks._UID)})")
         notifyChange(uri)
         return taskUri(id)

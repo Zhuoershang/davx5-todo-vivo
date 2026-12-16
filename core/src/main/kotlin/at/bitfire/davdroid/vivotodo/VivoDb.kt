@@ -46,7 +46,6 @@ object VivoDb {
     const val DB_PATH = "/data/user_de/0/com.android.providers.calendar/databases/calendar.db"
 
     /** Column separator for sqlite3 -list output (unit separator, never in data). */
-    private const val SEPARATOR = "\u001F"
 
     /** Prefix for end-of-command markers written to the resident shell. */
     private const val EOF_PREFIX = "__VIVO_EOF_"
@@ -127,20 +126,26 @@ object VivoDb {
 
     /**
      * Runs SQL as root against the vivo calendar database and returns the
-     * result rows (split into columns; NULL and empty string both map to "").
+     * result rows as JSON objects (keys = column names, so callers don't depend
+     * on any column order). NULL and empty string both map to an absent value
+     * (callers use [org.json.JSONObject.isNull] / optString accordingly).
      *
      * @throws VivoTodoException when the root channel is not available,
      *         times out, or sqlite3 reports an error on stderr
      */
     @Synchronized
-    fun runSql(context: Context, sql: String, dbPath: String = DB_PATH): List<List<String>> {
+    fun runSql(context: Context, sql: String, dbPath: String = DB_PATH): List<org.json.JSONObject> {
         ensureBinaries(context)
         val sqlFile = File(context.filesDir, "vivo_sql_${System.nanoTime()}.sql")
         try {
             sqlFile.writeText(sql)
             val dir = binariesDir(context)
+            // -json: the output is a JSON array, which escapes newlines, quotes and
+            // other special characters inside values. This matters: vivo location
+            // values contain raw newlines ("朗诗·未来街区\n陕西省…"), which would break
+            // line-based output parsing (-list mode splits on newlines!).
             val command = "LD_LIBRARY_PATH=${dir.absolutePath} ${File(dir, "sqlite3").absolutePath}" +
-                    " -list -separator '$SEPARATOR' -noheader" +
+                    " -json" +
                     " -cmd '.timeout $BUSY_TIMEOUT_MS'" +
                     " $dbPath < ${sqlFile.absolutePath}"
 
@@ -149,7 +154,7 @@ object VivoDb {
                 attempts++
                 val current = obtainShell()
                 synchronized(current.lastError) { current.lastError.setLength(0) }
-                val rows = mutableListOf<List<String>>()
+                val output = StringBuilder()
                 try {
                     val marker = EOF_PREFIX + System.nanoTime()
                     current.stdin.write("$command\necho $marker\n".toByteArray(Charsets.UTF_8))
@@ -165,7 +170,7 @@ object VivoDb {
                         if (line == marker || line.startsWith(marker))
                             sawMarker = true
                         else
-                            rows.add(line.split(SEPARATOR))
+                            output.append(line).append('\n')
                     }
                     if (!sawMarker)
                         throw VivoTodoException("vivo root channel closed unexpectedly")
@@ -175,7 +180,7 @@ object VivoDb {
                     if (err.isNotEmpty())
                         throw VivoTodoException("sqlite3 error: ${err.take(300)}")
 
-                    return rows
+                    return parseJsonRows(output.toString())
                 } catch (e: VivoTodoException) {
                     destroyShell()
                     if (attempts >= 2) throw e
@@ -190,9 +195,27 @@ object VivoDb {
         }
     }
 
+    /**
+     * Parses the sqlite3 -json output. An empty result set produces no output
+     * at all; otherwise it's one JSON array like `[{"col":"val"},…]`.
+     */
+    private fun parseJsonRows(out: String): List<org.json.JSONObject> {
+        val trimmed = out.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        return try {
+            val arr = org.json.JSONArray(trimmed)
+            (0 until arr.length()).map { arr.getJSONObject(it) }
+        } catch (e: Exception) {
+            throw VivoTodoException("cannot parse sqlite3 JSON output: ${trimmed.take(200)}", e)
+        }
+    }
+
     /** Runs a statement that returns a single scalar value. */
-    fun runScalar(context: Context, sql: String, dbPath: String = DB_PATH): String? =
-        runSql(context, sql, dbPath).firstOrNull()?.firstOrNull()?.takeIf { it.isNotEmpty() }
+    fun runScalar(context: Context, sql: String, dbPath: String = DB_PATH): String? {
+        val row = runSql(context, sql, dbPath).firstOrNull() ?: return null
+        val key = row.keys().next()
+        return if (row.isNull(key)) null else row.optString(key).takeIf { it.isNotEmpty() }
+    }
 
     /**
      * Runs a raw shell command on the resident root shell. Used for

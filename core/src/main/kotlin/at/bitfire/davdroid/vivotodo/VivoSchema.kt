@@ -140,7 +140,14 @@ object VivoSchema {
         }
         if (rows.isEmpty())
             throw VivoTodoException("table Todos not found – is this a vivo device?")
-        val present = rows.mapNotNull { it.firstOrNull() }.toSet()
+        val present = mutableSetOf<String>()
+        for (row in rows) {
+            val keys = row.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (!row.isNull(key)) present.add(row.optString(key))
+            }
+        }
         val missing = REQUIRED_COLUMNS - present
         if (missing.isNotEmpty())
             throw VivoTodoException(
