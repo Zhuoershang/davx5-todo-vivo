@@ -2,6 +2,30 @@
 
 > 本文档是执行基准，随实施进展持续更新。调研依据见同目录其他文档。
 
+## ✅ 2026-12-17：P1 + P2 真机验收通过（双向同步打通）
+
+真机（vivo，root）+ fncal-workers（test 账号）端到端验证：
+
+- 下行：网页建"测试 在线待办" → 出现在 vivo 待办 ✓
+- 上行：手机 3 条待办全部 PUT 到服务器，完成状态（COMPLETED）正确携带 ✓
+- 回声（vivo 补写字段触发的一次空上传）被 If-Match 412 正确拒绝并自愈 ✓
+- root 授权后 root shell / sqlite3 部署 / 表结构探测全部工作 ✓
+
+### 真机调试期间发现并修复的问题（全部有日志实证）
+
+| # | 问题 | 修复 |
+|---|---|---|
+| 1 | `BaseSyncWorker` TASKS 分发的 when 漏 `VivoTodo` 分支（带 else 静默吞掉）→ 任务同步从未启动 | 加入 taskSyncer 分发 |
+| 2 | vivo 建待办 `dirty=0`，依赖 vivo 置脏的上行判定失效 | 自管快照 `sync_data9`：`_dirty = modified ≠ sync_data9 AND deleted=0`；不再写 vivo dirty 位 |
+| 3 | `ContractWhere` 不支持 `IS [NOT] NULL` → 上行读主任务（`original_instance_id IS NULL`）全部失败 | 求值器支持 IS [NOT] NULL |
+
+### 调试方法记录（可复用）
+
+手机端 MT 管理器 MCP（`http://<phone>:8787/mcp`，streamable HTTP，直接 curl JSON-RPC）：
+`mt_file_read_text` 读 DAVx5 的 `files/debug/davx5-log.txt`、`mt_file_transfer_create_download` 拉
+`calendar.db`/`services.db(+wal)` 快照 → 两端实时对账。手机与 NAS 同网段时 <50ms。
+
+
 ## 已定决策
 
 | 决策 | 结论 |
