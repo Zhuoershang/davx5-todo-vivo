@@ -233,7 +233,7 @@ object VivoDb {
     @Synchronized
     private fun obtainShell(): Shell {
         shell.get()?.let { existing ->
-            if (!existing.broken && existing.process.isAlive) return existing
+            if (!existing.broken && isAlive(existing.process)) return existing
         }
         for (suBin in suBins) {
             try {
@@ -271,6 +271,15 @@ object VivoDb {
             try { it.process.destroyForcibly() } catch (ignored: Exception) {}
         }
     }
+
+    /** API-24 compatible process liveness check ([Process.isAlive] requires API 26). */
+    private fun isAlive(process: Process): Boolean =
+        try {
+            process.exitValue()   // throws while the process is still running
+            false
+        } catch (e: IllegalThreadStateException) {
+            true
+        }
 
 }
 

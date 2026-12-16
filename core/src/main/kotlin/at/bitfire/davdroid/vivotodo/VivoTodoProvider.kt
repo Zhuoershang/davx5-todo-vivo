@@ -354,14 +354,10 @@ class VivoTodoProvider : ContentProvider() {
         for (row in rows) {
             cursor.newRow().apply {
                 for (col in columns) {
-                    val value = row.get(col)
-                    when (value) {
+                    when (val value = row.get(col)) {
                         null -> add(null)
-                        is String -> add(value)
-                        is Int -> add(value)
-                        is Long -> add(value)
-                        is Integer -> add(value)
-                        else -> add(value?.toString())
+                        is String, is Int, is Long -> add(value)
+                        else -> add(value.toString())
                     }
                 }
             }
@@ -413,6 +409,7 @@ class VivoTodoProvider : ContentProvider() {
 
     private fun notifyChange(uri: Uri) {
         try {
+            @Suppress("DEPRECATION")
             appContext.contentResolver.notifyChange(uri, null, false)
         } catch (ignored: Exception) {
         }
