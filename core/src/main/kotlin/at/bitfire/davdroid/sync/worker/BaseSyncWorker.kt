@@ -239,7 +239,8 @@ abstract class BaseSyncWorker(
                     TaskProvider.ProviderName.JtxBoard ->
                         jtxSyncer.create(accountId, systemAccount, resyncType, syncResult, settings)
                     TaskProvider.ProviderName.OpenTasks,
-                    TaskProvider.ProviderName.TasksOrg ->
+                    TaskProvider.ProviderName.TasksOrg,
+                    TaskProvider.ProviderName.VivoTodo ->
                         taskSyncer.create(accountId, systemAccount, currentProvider, resyncType, syncResult, settings)
                     else -> {
                         logger.warning("No valid tasks provider found, aborting sync")

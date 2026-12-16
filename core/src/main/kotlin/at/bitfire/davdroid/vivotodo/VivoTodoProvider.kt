@@ -328,15 +328,22 @@ class VivoTodoProvider : ContentProvider() {
                 "modified" -> row.put(Tasks.LAST_MODIFIED, raw?.toLong())
                 "_sync_id" -> row.put(Tasks._UID, raw)
                 "dirty" -> {
-                    val vivoDirty = raw?.toIntOrNull() ?: 0
+                    // Our dirty state is "content changed since last confirmed sync":
+                    // modified differs from the sync_data9 snapshot. We deliberately do
+                    // NOT use vivo's own dirty bit (managed by vivo cloud sync).
+                    // Rows without a snapshot (e.g. created in the vivo app) count as dirty.
+                    val modified = values.getOrNull(vivoColumns.indexOf("modified"))?.toLongOrNull()
+                    val confirmed = values.getOrNull(vivoColumns.indexOf("sync_data9"))?.toLongOrNull()
                     val deleted = values.getOrNull(vivoColumns.indexOf("deleted"))?.toIntOrNull() ?: 0
-                    row.put(Tasks._DIRTY, if (vivoDirty != 0 && deleted == 0) 1 else 0)
+                    val isDirty = (confirmed == null || modified != confirmed) && deleted == 0
+                    row.put(Tasks._DIRTY, if (isDirty) 1 else 0)
                 }
                 "deleted" -> row.put(Tasks._DELETED, raw?.toIntOrNull() ?: 0)
                 "sync_data5" -> row.put(Tasks._SYNC_ID, raw)
                 "sync_data6" -> row.put(Tasks.SYNC1, raw)
                 "sync_data7" -> row.put(Tasks.SYNC2, raw?.toIntOrNull())
                 "sync_data8" -> row.put(Tasks.LIST_ID, raw?.toLong() ?: defaultListId)
+                "sync_data9" -> { /* internal snapshot, not exposed as a contract column */ }
                 "sync_version" -> row.put(Tasks.SYNC_VERSION, raw?.toIntOrNull())
                 "is_all_day" -> row.put(Tasks.IS_ALLDAY, raw?.toIntOrNull())
                 "time_zone" -> row.put(Tasks.TZ, raw)

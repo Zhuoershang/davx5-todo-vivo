@@ -50,7 +50,7 @@ object VivoSchema {
         "_id", "title", "description", "location", "priority", "status",
         "due_date", "completed_date", "created", "modified", "deleted",
         "_sync_id", "dirty", "sort_order", "is_all_day", "time_zone",
-        "sync_data5", "sync_data6", "sync_data7"
+        "sync_data5", "sync_data6", "sync_data7", "sync_data8", "sync_data9"
     )
 
     /** Result rows are returned in exactly this order (see [COLUMNS]). */
@@ -58,7 +58,7 @@ object VivoSchema {
         "_id", "title", "description", "location", "priority", "status",
         "due_date", "completed_date", "created", "modified", "deleted",
         "_sync_id", "dirty", "sync_data5", "sync_data6", "sync_data7", "sync_data8",
-        "sync_version", "is_all_day", "time_zone"
+        "sync_data9", "sync_version", "is_all_day", "time_zone"
     )
 
     /** vivo `Todos` column for each contract column. */
@@ -238,6 +238,9 @@ object VivoSchema {
         put("sync_data7", values.getAsString(Tasks.SYNC2))
         put("sync_data8", values.getAsLong(Tasks.LIST_ID)?.toString())
         put("sync_version", values.getAsInteger(Tasks.SYNC_VERSION)?.toString())
+        // last-confirmed snapshot (see [update]): a freshly downloaded row must
+        // not be re-uploaded as a local change
+        putExpr("sync_data9", nowMs)
 
         return "BEGIN IMMEDIATE;" +
                 "INSERT INTO Todos (${cols.joinToString()}) VALUES (${vals.joinToString()});" +
@@ -250,40 +253,56 @@ object VivoSchema {
      * Only maps columns that are present in [values].
      */
     fun update(id: Long, values: ContentValues): String {
-        val sets = mutableListOf<String>()
+        val contentSets = mutableListOf<String>()
+        val bookkeepingSets = mutableListOf<String>()
 
-        values.getAsString(Tasks.TITLE)?.let { sets += "title=${sqlValue(it)}" }
-        values.getAsString(Tasks.DESCRIPTION)?.let { sets += "description=${sqlValue(it)}" }
-        values.getAsString(Tasks.LOCATION)?.let { sets += "location=${sqlValue(it)}" }
-        values.getAsInteger(Tasks.PRIORITY)?.let { sets += "priority=${sqlValue(it)}" }
+        values.getAsString(Tasks.TITLE)?.let { contentSets += "title=${sqlValue(it)}" }
+        values.getAsString(Tasks.DESCRIPTION)?.let { contentSets += "description=${sqlValue(it)}" }
+        values.getAsString(Tasks.LOCATION)?.let { contentSets += "location=${sqlValue(it)}" }
+        values.getAsInteger(Tasks.PRIORITY)?.let { contentSets += "priority=${sqlValue(it)}" }
 
         if (values.containsKey(Tasks.STATUS)) {
             val contractStatus = values.getAsInteger(Tasks.STATUS)?.toLong()
-            sets += "status=${sqlValue(statusToVivo(contractStatus))}"
+            contentSets += "status=${sqlValue(statusToVivo(contractStatus))}"
             if (contractStatus == Tasks.STATUS_COMPLETED.toLong()) {
                 val completedAt = values.getAsLong(Tasks.COMPLETED)
                     ?: System.currentTimeMillis()
-                sets += "completed_date=${sqlValue(completedAt)}"
+                contentSets += "completed_date=${sqlValue(completedAt)}"
             } else {
-                sets += "completed_date=NULL"
+                contentSets += "completed_date=NULL"
             }
         }
 
-        values.getAsLong(Tasks.DUE)?.let { sets += "due_date=${sqlValue(it)}" }
-        values.getAsString(Tasks.TZ)?.let { sets += "time_zone=${sqlValue(it)}" }
+        values.getAsLong(Tasks.DUE)?.let { contentSets += "due_date=${sqlValue(it)}" }
+        values.getAsString(Tasks.TZ)?.let { contentSets += "time_zone=${sqlValue(it)}" }
+        values.getAsString(Tasks._UID)?.let { contentSets += "_sync_id=${sqlValue(it)}" }
 
-        // sync engine bookkeeping
-        values.getAsString(Tasks._UID)?.let { sets += "_sync_id=${sqlValue(it)}" }
-        values.getAsString(Tasks._SYNC_ID)?.let { sets += "sync_data5=${sqlValue(it)}" }
-        values.getAsString(Tasks.SYNC1)?.let { sets += "sync_data6=${sqlValue(it)}" }
-        values.getAsString(Tasks.SYNC2)?.let { sets += "sync_data7=${sqlValue(it)}" }
-        values.getAsLong(Tasks.LIST_ID)?.let { sets += "sync_data8=${sqlValue(it)}" }
-        values.getAsInteger(Tasks.SYNC_VERSION)?.let { sets += "sync_version=${sqlValue(it)}" }
-        values.getAsInteger(Tasks._DIRTY)?.let { sets += "dirty=${sqlValue(it)}" }
+        // sync engine bookkeeping (does not change the row content)
+        values.getAsString(Tasks._SYNC_ID)?.let { bookkeepingSets += "sync_data5=${sqlValue(it)}" }
+        values.getAsString(Tasks.SYNC1)?.let { bookkeepingSets += "sync_data6=${sqlValue(it)}" }
+        values.getAsString(Tasks.SYNC2)?.let { bookkeepingSets += "sync_data7=${sqlValue(it)}" }
+        values.getAsLong(Tasks.LIST_ID)?.let { bookkeepingSets += "sync_data8=${sqlValue(it)}" }
+        values.getAsInteger(Tasks.SYNC_VERSION)?.let { bookkeepingSets += "sync_version=${sqlValue(it)}" }
+        // NOTE: we intentionally never touch the vivo `dirty` column – it belongs
+        // to vivo's own cloud sync. Our dirty state lives in sync_data9.
 
+        val sets = mutableListOf<String>()
+        sets += contentSets
+        sets += bookkeepingSets
+
+        if (contentSets.isNotEmpty()) {
+            // content updates: refresh modified and confirm the new state,
+            // so a downloaded change is not re-uploaded as a local change (echo)
+            sets += "modified=$nowMs"
+            sets += "sync_data9=$nowMs"
+        } else if (values.getAsInteger(Tasks._DIRTY) == 0) {
+            // sync-engine confirmation only (clearDirty): confirm the CURRENT row
+            // state. SQLite evaluates all SETs against the old row snapshot,
+            // so `sync_data9=modified` takes the unchanged modified value.
+            sets += "sync_data9=modified"
+        }
         if (sets.isEmpty())
             return ""   // nothing to do
-        sets += "modified=$nowMs"
 
         return "BEGIN IMMEDIATE;UPDATE Todos SET ${sets.joinToString()} WHERE _id=$id;COMMIT;"
     }
