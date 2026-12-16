@@ -372,11 +372,16 @@ class VivoTodoProvider : ContentProvider() {
         return cursor
     }
 
-    private fun queryTasks(uri: Uri, projection: Array<String>?, selection: String?, selectionArgs: Array<String>?): Cursor =
-        fillTaskCursor(
-            allTaskRows().filter { row -> ContractWhere.matches(selection, selectionArgs, row) },
-            projection
-        )
+    private fun queryTasks(uri: Uri, projection: Array<String>?, selection: String?, selectionArgs: Array<String>?): Cursor {
+        val all = allTaskRows()
+        val matched = all.filter { row -> ContractWhere.matches(selection, selectionArgs, row) }
+        logger.info("vivo task query: selection=[$selection] args=[${selectionArgs?.joinToString(",")}] -> " +
+                "matched ${matched.size}/${all.size}: " +
+                matched.joinToString { row ->
+                    "id=${row.getAsLong(Tasks._ID)}(dirty=${row.getAsInteger(Tasks._DIRTY)},list=${row.getAsLong(Tasks.LIST_ID)})"
+                })
+        return fillTaskCursor(matched, projection)
+    }
 
     private fun insertTask(uri: Uri, values: ContentValues): Uri {
         val sql = VivoSchema.insert(appContext, values)
