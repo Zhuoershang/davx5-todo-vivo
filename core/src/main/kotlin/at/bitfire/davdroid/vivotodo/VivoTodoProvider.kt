@@ -340,6 +340,7 @@ class VivoTodoProvider : ContentProvider() {
 
         // insert tombstones for rows that vanished since the last query
         val nowExpr = "strftime('%s','now')*1000"
+        val calExpr = "(SELECT _id FROM Calendars WHERE account_name='${VivoSchema.VIVO_CALENDAR_ACCOUNT}' AND deleted=0 ORDER BY _id LIMIT 1)"
         val insertions = StringBuilder()
         val newTombstones = mutableListOf<ContentValues>()
         for (uid in known.keys()) {
@@ -347,15 +348,16 @@ class VivoTodoProvider : ContentProvider() {
             val info = known.optJSONObject(uid) ?: continue
             val file = info.optString("file").takeIf { it.isNotEmpty() }
             val listId = info.optLong("list", -1L)
-            val title = info.optString("title", "")
+            val titleLiteral = info.optString("title", "").replace("'", "''")
+            val fileLiteral = if (file != null) "'" + file.replace("'", "''") + "'" else "NULL"
+            val listLiteral = if (listId > 0) listId.toString() else "NULL"
             // re-insert as a tombstone so that the sync engine picks it up as deleted
             insertions.append(
-                "INSERT INTO Todos (title, calendar_id, status, sort_order, is_all_day, created, modified, deleted, _sync_id, dirty, sync_data5, sync_data8)" +
-                        " VALUES ('" + title.replace("'", "''") + "'," +
-                        " (SELECT _id FROM Calendars WHERE account_name='${VivoSchema.VIVO_CALENDAR_ACCOUNT}' AND deleted=0 ORDER BY _id LIMIT 1)," +
+                "INSERT INTO Todos (title, calendar_id, status, sort_order, is_all_day," +
+                        " created, modified, deleted, _sync_id, dirty, sync_data5, sync_data8)" +
+                        " VALUES ('$titleLiteral', $calExpr," +
                         " 0, 0, 1, $nowExpr, $nowExpr, 1, '$uid', 0," +
-                        (file?.let { "'${it.replace("'", "''")}'" } ?: "NULL") + "," +
-                        (if (listId > 0) listId.toString() else "NULL") + ");\n")
+                        " $fileLiteral, $listLiteral);\n")
             val row = ContentValues()
             row.put(Tasks._UID, uid)
             row.put(Tasks._SYNC_ID, file)
