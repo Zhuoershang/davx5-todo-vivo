@@ -187,6 +187,10 @@ object VivoSchema {
     fun selectById(id: Long): String =
         "SELECT ${COLUMNS.joinToString()} FROM Todos WHERE deleted=0 AND _id=$id;"
 
+    /** SELECT a single todo by row id, including soft-deleted (tombstone) rows. */
+    fun selectAnyById(id: Long): String =
+        "SELECT ${COLUMNS.joinToString()} FROM Todos WHERE _id=$id;"
+
     /** SELECT a single todo by UID (in `_sync_id`). */
     fun selectByUid(uid: String): String =
         "SELECT ${COLUMNS.joinToString()} FROM Todos WHERE deleted=0 AND _sync_id=${sqlValue(uid)};"

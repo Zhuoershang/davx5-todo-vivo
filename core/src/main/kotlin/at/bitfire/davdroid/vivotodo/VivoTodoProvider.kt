@@ -65,6 +65,13 @@ class VivoTodoProvider : ContentProvider() {
         private const val KEY_NEXT_ID = "next_list_id"
         private const val KEY_LIST_PREFIX = "list_"
 
+        /**
+         * Account whose task lists were queried last, i.e. the account that is
+         * currently being synchronized. Used to resolve the list membership of
+         * tasks that vivo created (they have none), see [defaultListId].
+         */
+        private const val KEY_ACTIVE_ACCOUNT = "active_account"
+
         /** Known-row bookkeeping for tombstones: uid -> {file, list, title}. */
         private const val KNOWN_PREFS = "vivotodo_known_rows"
 
@@ -186,6 +193,15 @@ class VivoTodoProvider : ContentProvider() {
         val accountName = uri.getQueryParameter(TaskContract.ACCOUNT_NAME)
         val accountType = uri.getQueryParameter(TaskContract.ACCOUNT_TYPE)
 
+        // Remember which account is being synchronized: DAVx5 queries the task
+        // lists of an account at the beginning of every tasks sync. Tasks
+        // created in the vivo app have no list membership and must be assigned
+        // to *this* account's list, see [defaultListId].
+        if (!accountName.isNullOrEmpty() && prefs().getString(KEY_ACTIVE_ACCOUNT, null) != accountName) {
+            prefs().edit().putString(KEY_ACTIVE_ACCOUNT, accountName).apply()
+            logger.info("active tasks account is now $accountName")
+        }
+
         val columns = projection ?: taskListProjection
         val rows = loadLists().filter { row ->
             (accountName == null || row.accountName == accountName) &&
@@ -298,12 +314,36 @@ class VivoTodoProvider : ContentProvider() {
         Tasks.IS_CLOSED, Tasks.IS_ALLDAY
     )
 
+    /**
+     * The task list that vivo-created tasks (which have no list membership of
+     * their own) belong to.
+     *
+     * vivo has one flat todo store, but DAVx5 synchronizes per account and
+     * collection, and every task query is restricted to one list
+     * (`list_id=?`). Assigning such tasks to the wrong list makes them
+     * invisible to the account that is syncing – they are then never uploaded.
+     * Therefore the list of the account that is currently being synchronized
+     * wins; if that is unknown, the newest list bound to a collection is used.
+     */
+    private fun defaultListId(lists: List<ListRow>): Long {
+        val bound = lists.filter { it.syncId != null }
+        val active = prefs().getString(KEY_ACTIVE_ACCOUNT, null)
+        val preferred = bound
+            .filter { active == null || it.accountName == active }
+            .ifEmpty { bound }
+        return preferred.maxByOrNull { it.id }?.id
+            ?: lists.firstOrNull()?.id
+            ?: 1L
+    }
+
     /** All (including soft-deleted) todos, with the sync engine's derived columns. */
     private fun allTaskRows(): List<ContentValues> {
         VivoSchema.verify(appContext)
+        val lists = loadLists()
+        val validListIds = lists.map { it.id }.toSet()
         // tasks that vivo itself created have no list membership; they belong
-        // to the first virtual list (so that the sync engine picks them up)
-        val defaultListId = loadLists().firstOrNull()?.id ?: 1L
+        // to the list of the account that is being synchronized (see above)
+        val defaultListId = defaultListId(lists)
         val result = mutableListOf<ContentValues>()
         val rows = runSql(appContext,
             "SELECT ${VivoSchema.COLUMNS.joinToString()} FROM Todos;")
@@ -314,6 +354,11 @@ class VivoTodoProvider : ContentProvider() {
                 if (json.isNull(col)) null else json.optString(col)
             }
             val row = taskRowToContentValues(VivoSchema.COLUMNS, values, defaultListId)
+            // a membership of a list that no longer exists (account removed)
+            // would make the task invisible to every account
+            val explicitList = row.getAsLong(Tasks.LIST_ID)
+            if (explicitList == null || explicitList !in validListIds)
+                row.put(Tasks.LIST_ID, defaultListId)
             result += row
             row.getAsString(Tasks._UID)?.let { seen += it }
         }
@@ -340,7 +385,10 @@ class VivoTodoProvider : ContentProvider() {
 
         // insert tombstones for rows that vanished since the last query
         val nowExpr = "strftime('%s','now')*1000"
-        val calExpr = "(SELECT _id FROM Calendars WHERE account_name='${VivoSchema.VIVO_CALENDAR_ACCOUNT}' AND deleted=0 ORDER BY _id LIMIT 1)"
+        val calExpr = "COALESCE(" +
+                "(SELECT _id FROM Calendars WHERE account_name='${VivoSchema.VIVO_CALENDAR_ACCOUNT}' AND deleted=0 ORDER BY _id LIMIT 1)," +
+                "(SELECT calendar_id FROM Todos WHERE deleted=0 ORDER BY _id DESC LIMIT 1)," +
+                "(SELECT _id FROM Calendars WHERE deleted=0 ORDER BY _id LIMIT 1))"
         val insertions = StringBuilder()
         val newTombstones = mutableListOf<ContentValues>()
         for (uid in known.keys()) {
@@ -367,7 +415,14 @@ class VivoTodoProvider : ContentProvider() {
             newTombstones += row
         }
         if (insertions.isNotEmpty()) {
-            runSql(appContext, insertions.toString())
+            try {
+                runSql(appContext, insertions.toString())
+            } catch (e: Exception) {
+                // never block normal synchronization because of tombstone
+                // bookkeeping; keep the previous known set and retry next time
+                logger.log(Level.WARNING, "could not insert ${newTombstones.size} tombstone(s); will retry", e)
+                return
+            }
             currentRows += newTombstones
             logger.info("inserted ${newTombstones.size} tombstone(s) for physically deleted todos: " +
                     newTombstones.joinToString { it.getAsString(Tasks._UID) ?: "?" })
@@ -491,16 +546,23 @@ class VivoTodoProvider : ContentProvider() {
         // just finished uploading the deletion to the server – remove it
         // completely and forget it, otherwise it would be re-inserted as a
         // tombstone on the next reconciliation.
-        val existing = runSql(appContext, VivoSchema.selectById(id))
+        val existing = runSql(appContext, VivoSchema.selectAnyById(id))
         val alreadyDeleted = existing.isNotEmpty() &&
                 existing.first().optString("deleted") == "1"
         if (alreadyDeleted) {
             runSql(appContext, "DELETE FROM Todos WHERE _id=$id;")
             val uid = existing.first().optString("_sync_id")
-            if (uid.isNotEmpty())
-                appContext.getSharedPreferences(KNOWN_PREFS, Context.MODE_PRIVATE)
-                    .edit().remove("known").apply()   // rebuilt on next query
-            logger.fine("removed tombstone #$id (uid=$uid)")
+            if (uid.isNotEmpty()) {
+                val knownPrefs = appContext.getSharedPreferences(KNOWN_PREFS, Context.MODE_PRIVATE)
+                val known = try {
+                    JSONObject(knownPrefs.getString("known", "{}") ?: "{}")
+                } catch (e: Exception) {
+                    JSONObject()
+                }
+                known.remove(uid)
+                knownPrefs.edit().putString("known", known.toString()).apply()
+            }
+            logger.info("removed tombstone #$id (uid=$uid) after the deletion was uploaded")
         } else
             runSql(appContext, VivoSchema.softDelete(id))
     }
