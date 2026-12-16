@@ -11,6 +11,7 @@ import at.bitfire.davdroid.startup.EnableAccountsCleanupAction
 import at.bitfire.davdroid.startup.StartupAction
 import at.bitfire.davdroid.startup.StrictModeSetup
 import at.bitfire.davdroid.startup.TasksAppWatcher
+import at.bitfire.davdroid.startup.VivoRootStartupAction
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -44,5 +45,9 @@ interface StartupActionsModule {
     @Binds
     @IntoSet
     fun tasksAppWatcher(impl: TasksAppWatcher): StartupAction
+
+    @Binds
+    @IntoSet
+    fun vivoRootStartupAction(impl: VivoRootStartupAction): StartupAction
 
 }

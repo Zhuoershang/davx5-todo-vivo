@@ -15,6 +15,7 @@ import at.bitfire.davdroid.di.qualifier.IoDispatcher
 import at.bitfire.davdroid.settings.SettingsManager
 import at.bitfire.davdroid.sync.TasksAppManager
 import at.bitfire.davdroid.util.packageChangedFlow
+import at.bitfire.davdroid.vivotodo.VivoDb
 import at.bitfire.synctools.storage.TaskProvider
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -80,6 +81,18 @@ class TasksViewModel @Inject constructor(
 
     fun selectProvider(provider: TaskProvider.ProviderName) = viewModelScope.launch(ioDispatcher) {
         tasksAppManager.selectProvider(provider)
+        if (provider == TaskProvider.ProviderName.VivoTodo) {
+            // Trigger the root grant dialog right now, while the user is in the
+            // foreground: KernelSU/Magisk show the authorization prompt when an
+            // unknown app calls su, but during a background sync the prompt often
+            // can't be shown (manager frozen by aggressive battery management) and
+            // the request just times out. When already granted, this probe is a
+            // quick no-op.
+            try {
+                VivoDb.runSql(context, "SELECT 1;")
+            } catch (ignored: Exception) {
+            }
+        }
     }
 
 }
