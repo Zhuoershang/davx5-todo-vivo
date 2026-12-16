@@ -596,6 +596,18 @@ internal object ContractWhere {
                     val actual = columnValue(token)
                     actual != null && actual == expected
                 }
+                // column IS [NOT] NULL  (used by DmfsRecurringTaskList to select
+                // main tasks: "original_instance_id IS NULL")
+                peek()?.equals("IS", ignoreCase = true) == true -> {
+                    next()   // IS
+                    val negated = peek()?.equals("NOT", ignoreCase = true) == true
+                    if (negated) next()
+                    val what = next()
+                    if (!what.equals("NULL", ignoreCase = true))
+                        throw IllegalArgumentException("only IS [NOT] NULL is supported")
+                    val isNull = columnValue(token) == null
+                    if (negated) !isNull else isNull
+                }
                 else -> {
                     // bare column = boolean truthiness; integer literal = constant
                     if (token.toIntOrNull() != null)
