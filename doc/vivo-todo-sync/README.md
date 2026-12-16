@@ -8,6 +8,30 @@
 | [01-vivo-todo-backend.md](01-vivo-todo-backend.md) | vivo 待办的存储与写入机制：`calendar.db` 的 `Todos` 表、字段语义、root 直写链路（来自上游取件码助手项目的真机实证） |
 | [02-davx5-task-architecture.md](02-davx5-task-architecture.md) | DAVx5 的任务同步架构：ProviderName 枚举、synctools 存储层、mapping 层、同步引擎，以及"为什么必须 fork" |
 | [03-integration-proposal.md](03-integration-proposal.md) | 集成方案：推荐架构、字段映射、分层实施计划（P0–P3）、难点与风险、备选路线对比 |
+| [04-provider-vs-direct-sql.md](04-provider-vs-direct-sql.md) | 技术决策：为什么"新写 ContentProvider 桥接"而不是"改造 DAVx5 直接读写数据库文件"；两条路径的改动面、优劣与工作清单 |
+
+## 范围界定：只做待办，不做日程
+
+**本项目只实现 vivo 待办（VTODO / TASKS 数据类型）的 CalDAV 双向同步，不涉及日程（VEVENT）。**
+
+原因——vivo 日历 App 里日程和待办都有，但两条线的 CalDAV 现状完全不同：
+
+| 数据 | vivo 日历中的位置 | 底层存储 | CalDAV 同步现状 | 归属 |
+|---|---|---|---|---|
+| 日程（VEVENT） | 日历 | `calendar.db` 的 `Events` 表 | **vivo 原生支持**（在 vivo 日历里直接添加 CalDAV 账户即可） | 不用本项目管 |
+| 待办（VTODO） | 日历 → 待办 | 同一个 `calendar.db` 的 `Todos` 表 | **vivo 官方未实现**——原生 CalDAV 只同步日程，不含待办 | **本项目补此空白** |
+
+使用分工：
+
+- **日程**：继续用 vivo 日历原生的 CalDAV 账户同步（连同一个服务器即可）。
+- **待办**：用本 App（davx5-todo-vivo）同步。
+- **重要**：DAVx5 本身也具备日程同步能力（fork 原样保留，不删除），但在 vivo 设备
+  上**只应开启任务同步**——日程若同时被 vivo 日历与 DAVx5 同步，会出现两个客户端
+  对同一数据双写，必然打架。
+
+与 fncal-workers"待办镜像"的关系：服务端的 todo-mirror（把 VTODO 渲染成 VEVENT
+给不支持待办的客户端看）是**过渡方案**——只读展示 + 有限写回。本项目做的是真正的
+VTODO 双向同步，走通后镜像日历可按需停用。
 
 ## 一句话结论
 

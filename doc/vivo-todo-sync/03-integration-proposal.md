@@ -1,5 +1,9 @@
 # 03 · 集成方案：fork DAVx5 做 vivo 待办 ↔ CalDAV 双向同步
 
+> **范围**：只做待办（VTODO / TASKS 数据类型）的同步，不涉及日程（VEVENT）——
+> 日程由 vivo 日历原生的 CalDAV 账户同步，vivo 官方没有实现待办的 CalDAV 同步，
+> 本项目补的就是这一块。详见 [README](README.md) 的范围界定。
+
 ## 0. 总体结论与关键澄清
 
 **可行，推荐做。** 架构：fork 本仓库（davx5-todo-vivo），新增 "vivo 待办" 任务提供器
