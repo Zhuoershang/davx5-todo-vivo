@@ -52,6 +52,8 @@ repository/   Business-logic wrappers around DAOs
 sync/         Sync managers (Calendar, Contacts, Tasks, Jtx) and workers, Android Account logic
 network/      HTTP/WebDAV layer (Ktor + OkHttp + dav4jvm)
 webdav/       WebDAV file operations
+vivotodo/     vivo todo sync: OpenTasks-contract ContentProvider bridging to the vivo system
+              `Todos` table via root sqlite3 (see doc/vivo-todo-sync/); self-contained, no Hilt
 ui/           Compose screens, ViewModels, Activities
 startup/      StartupAction interface and built-in actions
 settings/     Preference management and migrations

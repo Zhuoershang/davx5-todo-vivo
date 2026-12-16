@@ -1,0 +1,301 @@
+/*
+ * Copyright © All Contributors. See LICENSE and AUTHORS in the root directory for details.
+ */
+
+package at.bitfire.davdroid.vivotodo
+
+import android.content.ContentValues
+import android.content.Context
+import at.bitfire.davdroid.vivotodo.VivoDb.runSql
+import org.dmfs.tasks.contract.TaskContract.Tasks
+import java.util.logging.Logger
+
+/**
+ * Translation between OpenTasks contract columns (what DAVx5's synctools layer
+ * reads/writes) and the `Todos` table of vivo's calendar database.
+ *
+ * Column knowledge verified against a real device (see doc/vivo-todo-sync/05):
+ *
+ *  - `Todos` is a full task model: title, description, location, priority,
+ *    due_date, completed_date, status (0 = open, 1 = completed), created,
+ *    modified, deleted (soft delete with trigger cascade), _sync_id,
+ *    dirty, sync_data1..10
+ *  - vivo's own cloud sync occupies `sync_data2/3/4` (verified values on
+ *    device) → our sync metadata goes to sync_data5+:
+ *      _sync_id (DAVx5 fileName) → sync_data5
+ *      sync1     (DAVx5 etag)    → sync_data6
+ *      sync2     (DAVx5 flags)   → sync_data7
+ *  - `_sync_id` stores the CalDAV UID (device-verified unique per calendar via
+ *    `UNIQUE(_sync_id, calendar_id)`)
+ *  - soft delete: a single `UPDATE … SET deleted=1` triggers cascade cleanup
+ *    of sub-todos, instances and alerts
+ *
+ * The vivo table has no "task list" concept; all rows live in the calendar
+ * of `com.vivo.todo` (see [VIVO_CALENDAR_ACCOUNT]), which is also where the
+ * vivo calendar app shows the user's todos.
+ */
+object VivoSchema {
+
+    private val logger = Logger.getLogger(javaClass.name)
+
+    /** The vivo-internal account that owns the visible todo list. */
+    const val VIVO_CALENDAR_ACCOUNT = "com.vivo.todo"
+
+    /**
+     * Columns of the `Todos` table that we require. Missing columns (e.g. after
+     * an OriginOS update changed the schema) make the provider fail loudly
+     * instead of writing to wrong columns.
+     */
+    private val REQUIRED_COLUMNS = setOf(
+        "_id", "title", "description", "location", "priority", "status",
+        "due_date", "completed_date", "created", "modified", "deleted",
+        "_sync_id", "dirty", "sort_order", "is_all_day", "time_zone",
+        "sync_data5", "sync_data6", "sync_data7"
+    )
+
+    /** Result rows are returned in exactly this order (see [COLUMNS]). */
+    val COLUMNS = arrayOf(
+        "_id", "title", "description", "location", "priority", "status",
+        "due_date", "completed_date", "created", "modified", "deleted",
+        "_sync_id", "dirty", "sync_data5", "sync_data6", "sync_data7", "sync_data8",
+        "sync_version", "is_all_day", "time_zone"
+    )
+
+    /** vivo `Todos` column for each contract column. */
+    fun contractColumn(contract: String): String? = when (contract) {
+        Tasks._ID -> "_id"
+        Tasks.TITLE -> "title"
+        Tasks.DESCRIPTION -> "description"
+        Tasks.LOCATION -> "location"
+        Tasks.PRIORITY -> "priority"
+        Tasks.STATUS -> "status"
+        Tasks.DUE -> "due_date"
+        Tasks.COMPLETED -> "completed_date"
+        Tasks.CREATED -> "created"
+        Tasks.LAST_MODIFIED -> "modified"
+        Tasks._UID -> "_sync_id"           // CalDAV UID
+        Tasks._SYNC_ID -> "sync_data5"      // DAVx5 fileName
+        Tasks.SYNC1 -> "sync_data6"         // DAVx5 etag
+        Tasks.SYNC2 -> "sync_data7"         // DAVx5 flags
+        Tasks.LIST_ID -> "sync_data8"       // virtual task list membership
+        Tasks.SYNC_VERSION -> "sync_version" // DAVx5 SEQUENCE
+        Tasks._DIRTY -> "dirty"
+        else -> null                         // not mapped: dtstart, rrule, … (P1 scope)
+    }
+
+    /** Contract column for each vivo column (inverse of [contractColumn]). */
+    fun contractProjectionFor(vivoColumn: String): String? = when (vivoColumn) {
+        "_id" -> Tasks._ID
+        "title" -> Tasks.TITLE
+        "description" -> Tasks.DESCRIPTION
+        "location" -> Tasks.LOCATION
+        "priority" -> Tasks.PRIORITY
+        "status" -> Tasks.STATUS
+        "due_date" -> Tasks.DUE
+        "completed_date" -> Tasks.COMPLETED
+        "created" -> Tasks.CREATED
+        "modified" -> Tasks.LAST_MODIFIED
+        "_sync_id" -> Tasks._UID
+        "sync_data5" -> Tasks._SYNC_ID
+        "sync_data6" -> Tasks.SYNC1
+        "sync_data7" -> Tasks.SYNC2
+        "sync_data8" -> Tasks.LIST_ID
+        "sync_version" -> Tasks.SYNC_VERSION
+        "dirty" -> Tasks._DIRTY
+        "deleted" -> Tasks._DELETED
+        "is_all_day" -> null
+        "time_zone" -> Tasks.TZ
+        else -> null
+    }
+
+    // ---- status translation: contract (0..3) <-> vivo (0/1) ----
+
+    /** contract status (NEEDS_ACTION/IN_PROCESS/COMPLETED/CANCELLED) -> vivo 0/1 */
+    fun statusToVivo(contractStatus: Long?): Long =
+        if (contractStatus == Tasks.STATUS_COMPLETED.toLong()) 1L else 0L
+
+    /** vivo 0/1 -> contract status */
+    fun statusFromVivo(vivoStatus: Long?): Long =
+        if (vivoStatus == 1L) Tasks.STATUS_COMPLETED.toLong() else Tasks.STATUS_NEEDS_ACTION.toLong()
+
+    // ---- schema verification (fail loudly on unknown schema) ----
+
+    @Volatile
+    private var verified = false
+
+    /**
+     * Verifies that the `Todos` table exists and has all required columns.
+     * Result is cached per process; a failed check throws and is retried on
+     * the next call (so a schema check never permanently blocks a device that
+     * was e.g. restored later).
+     *
+     * @throws VivoTodoException when the schema doesn't match
+     */
+    fun verify(context: Context) {
+        if (verified) return
+        val rows = try {
+            runSql(context, "SELECT name FROM pragma_table_info('Todos');")
+        } catch (e: Exception) {
+            throw VivoTodoException("cannot read Todos table schema: ${e.message}", e)
+        }
+        if (rows.isEmpty())
+            throw VivoTodoException("table Todos not found – is this a vivo device?")
+        val present = rows.mapNotNull { it.firstOrNull() }.toSet()
+        val missing = REQUIRED_COLUMNS - present
+        if (missing.isNotEmpty())
+            throw VivoTodoException(
+                "Todos table is missing columns (OriginOS update?): ${missing.joinToString()}")
+        verified = true
+        logger.fine("vivo Todos schema verified")
+    }
+
+    // ---- SQL builders ----
+
+    /**
+     * All todo columns, mapped into a single-quoted SQL literal; NULL for null.
+     */
+    private fun sqlValue(value: Any?): String = when (value) {
+        null -> "NULL"
+        is Number -> value.toString()
+        is Boolean -> if (value) "1" else "0"
+        else -> "'" + value.toString().replace("'", "''").replace("\u0000", "") + "'"
+    }
+
+    private val nowMs = "strftime('%s','now')*1000"
+
+    /** Resolves the vivo calendar id that todos are written to (never hard-coded). */
+    private fun calendarIdExpr(): String =
+        "COALESCE(" +
+                "(SELECT _id FROM Calendars WHERE account_name=${sqlValue(VIVO_CALENDAR_ACCOUNT)} AND deleted=0 ORDER BY _id LIMIT 1)," +
+                "(SELECT calendar_id FROM Todos WHERE deleted=0 ORDER BY _id DESC LIMIT 1)," +
+                "(SELECT _id FROM Calendars WHERE deleted=0 ORDER BY _id LIMIT 1))"
+
+    /**
+     * SELECT for all not-deleted todos. Order matches [COLUMNS].
+     */
+    fun selectAll(): String =
+        "SELECT ${COLUMNS.joinToString()} FROM Todos WHERE deleted=0;"
+
+    /** SELECT a single todo by row id. */
+    fun selectById(id: Long): String =
+        "SELECT ${COLUMNS.joinToString()} FROM Todos WHERE deleted=0 AND _id=$id;"
+
+    /** SELECT a single todo by UID (in `_sync_id`). */
+    fun selectByUid(uid: String): String =
+        "SELECT ${COLUMNS.joinToString()} FROM Todos WHERE deleted=0 AND _sync_id=${sqlValue(uid)};"
+
+    /**
+     * Builds an INSERT statement from contract values, plus a trailing
+     * `SELECT last_insert_rowid()` so the caller gets the new row id from the
+     * same shell invocation.
+     */
+    fun insert(context: Context, values: ContentValues): String {
+        val cols = mutableListOf<String>()
+        val vals = mutableListOf<String>()
+
+        fun put(col: String, value: Any?) {
+            cols += col
+            vals += sqlValue(value)
+        }
+
+        /** like [put], but the value is a raw SQL expression */
+        fun putExpr(col: String, expr: String) {
+            cols += col
+            vals += expr
+        }
+
+        put("title", values.getAsString(Tasks.TITLE) ?: "")
+        put("description", values.getAsString(Tasks.DESCRIPTION))
+        put("location", values.getAsString(Tasks.LOCATION))
+        put("priority", values.getAsInteger(Tasks.PRIORITY) ?: 0)
+
+        val contractStatus = values.getAsInteger(Tasks.STATUS)?.toLong()
+        put("status", statusToVivo(contractStatus))
+
+        val due = values.getAsLong(Tasks.DUE)
+        put("due_date", due)
+        put("completed_date",
+            if (contractStatus == Tasks.STATUS_COMPLETED.toLong())
+                values.getAsLong(Tasks.COMPLETED) ?: System.currentTimeMillis()
+            else
+                null)
+
+        putExpr("calendar_id", "($calendarIdExpr())")
+        putExpr("sort_order", "(SELECT COALESCE(MAX(sort_order),0)+1 FROM Todos WHERE deleted=0)")
+        put("is_all_day", if (due != null && due % 86400000L == 0L) 1 else 0)
+        put("time_zone", values.getAsString(Tasks.TZ) ?: "UTC")
+
+        val created = values.getAsLong(Tasks.CREATED)
+        if (created != null) put("created", created) else putExpr("created", nowMs)
+        putExpr("modified", nowMs)
+        put("deleted", 0)
+
+        val uid = values.getAsString(Tasks._UID)
+        if (uid != null) put("_sync_id", uid) else putExpr("_sync_id", "lower(hex(randomblob(16)))")
+        put("dirty", values.getAsInteger(Tasks._DIRTY) ?: 0)
+        put("sync_data5", values.getAsString(Tasks._SYNC_ID))
+        put("sync_data6", values.getAsString(Tasks.SYNC1))
+        put("sync_data7", values.getAsString(Tasks.SYNC2))
+        put("sync_data8", values.getAsLong(Tasks.LIST_ID)?.toString())
+        put("sync_version", values.getAsInteger(Tasks.SYNC_VERSION)?.toString())
+
+        return "BEGIN IMMEDIATE;" +
+                "INSERT INTO Todos (${cols.joinToString()}) VALUES (${vals.joinToString()});" +
+                "SELECT last_insert_rowid();" +
+                "COMMIT;"
+    }
+
+    /**
+     * Builds an UPDATE statement for the given row id from contract values.
+     * Only maps columns that are present in [values].
+     */
+    fun update(id: Long, values: ContentValues): String {
+        val sets = mutableListOf<String>()
+
+        values.getAsString(Tasks.TITLE)?.let { sets += "title=${sqlValue(it)}" }
+        values.getAsString(Tasks.DESCRIPTION)?.let { sets += "description=${sqlValue(it)}" }
+        values.getAsString(Tasks.LOCATION)?.let { sets += "location=${sqlValue(it)}" }
+        values.getAsInteger(Tasks.PRIORITY)?.let { sets += "priority=${sqlValue(it)}" }
+
+        if (values.containsKey(Tasks.STATUS)) {
+            val contractStatus = values.getAsInteger(Tasks.STATUS)?.toLong()
+            sets += "status=${sqlValue(statusToVivo(contractStatus))}"
+            if (contractStatus == Tasks.STATUS_COMPLETED.toLong()) {
+                val completedAt = values.getAsLong(Tasks.COMPLETED)
+                    ?: System.currentTimeMillis()
+                sets += "completed_date=${sqlValue(completedAt)}"
+            } else {
+                sets += "completed_date=NULL"
+            }
+        }
+
+        values.getAsLong(Tasks.DUE)?.let { sets += "due_date=${sqlValue(it)}" }
+        values.getAsString(Tasks.TZ)?.let { sets += "time_zone=${sqlValue(it)}" }
+
+        // sync engine bookkeeping
+        values.getAsString(Tasks._UID)?.let { sets += "_sync_id=${sqlValue(it)}" }
+        values.getAsString(Tasks._SYNC_ID)?.let { sets += "sync_data5=${sqlValue(it)}" }
+        values.getAsString(Tasks.SYNC1)?.let { sets += "sync_data6=${sqlValue(it)}" }
+        values.getAsString(Tasks.SYNC2)?.let { sets += "sync_data7=${sqlValue(it)}" }
+        values.getAsLong(Tasks.LIST_ID)?.let { sets += "sync_data8=${sqlValue(it)}" }
+        values.getAsInteger(Tasks.SYNC_VERSION)?.let { sets += "sync_version=${sqlValue(it)}" }
+        values.getAsInteger(Tasks._DIRTY)?.let { sets += "dirty=${sqlValue(it)}" }
+
+        if (sets.isEmpty())
+            return ""   // nothing to do
+        sets += "modified=$nowMs"
+
+        return "BEGIN IMMEDIATE;UPDATE Todos SET ${sets.joinToString()} WHERE _id=$id;COMMIT;"
+    }
+
+    /**
+     * Soft-delete: one statement, cascade cleanup handled by vivo's triggers
+     * (`todos_cascade_soft_delete`, `todoinstances_cleanup`, …).
+     */
+    fun softDelete(id: Long): String =
+        "UPDATE Todos SET deleted=1, dirty=1, modified=$nowMs WHERE _id=$id AND deleted=0;"
+
+    /** SQL literal for NULL-safe UID lookup used by the sync engine. */
+    fun selectUidLiteral(uid: String): String = sqlValue(uid)
+
+}

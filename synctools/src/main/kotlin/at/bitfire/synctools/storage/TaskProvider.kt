@@ -46,6 +46,25 @@ object TaskProvider {
             minVersionCode = 103,
             minVersionName = "1.1.8.2",
             permissions = listOf("org.dmfs.permission.READ_TASKS", "org.dmfs.permission.WRITE_TASKS")
+        ),
+
+        /**
+         * vivo/iQOO (OriginOS) system todos, see doc/vivo-todo-sync/.
+         *
+         * Not an external app: the [VivoTodoProvider] lives inside DAVx5 itself
+         * (that's why packageName is our own package). It implements the OpenTasks
+         * contract and translates to direct (root sqlite3) access of the
+         * `Todos` table in the system calendar provider's `calendar.db`.
+         *
+         * No special permissions: same app, same process. Root availability is
+         * checked at sync time and reported through the provider's error handling.
+         */
+        VivoTodo(
+            authority = "at.bitfire.davdroid.vivotodo",
+            packageName = "at.bitfire.davdroid",
+            minVersionCode = 1,
+            minVersionName = "1.0",
+            permissions = listOf()
         );
     }
 

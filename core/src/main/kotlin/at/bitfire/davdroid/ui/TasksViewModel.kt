@@ -54,6 +54,7 @@ class TasksViewModel @Inject constructor(
     val jtxSelected = currentProvider.map { it == TaskProvider.ProviderName.JtxBoard }
     val tasksOrgSelected = currentProvider.map { it == TaskProvider.ProviderName.TasksOrg }
     val openTasksSelected = currentProvider.map { it == TaskProvider.ProviderName.OpenTasks }
+    val vivoTodoSelected = currentProvider.map { it == TaskProvider.ProviderName.VivoTodo }
 
     var jtxInstalled by mutableStateOf(false)
     var tasksOrgInstalled by mutableStateOf(false)

@@ -1,0 +1,83 @@
+# 06 · 实施计划与进度
+
+> 本文档是执行基准，随实施进展持续更新。调研依据见同目录其他文档。
+
+## 已定决策
+
+| 决策 | 结论 |
+|---|---|
+| 范围 | 只做待办（VTODO / TASKS），日程归 vivo 日历原生 CalDAV（README） |
+| 集成方式 | Provider 桥接（04），不用 LSPosed，root 即可 |
+| 运行模型 | Android sync-adapter（无常驻后台；周期/手动同步） |
+| 构建 | GitHub Actions（本机内存不足以跑 Android 构建） |
+| UID 锚点 | `Todos._sync_id` 存 CalDAV UID；`UNIQUE(_sync_id, calendar_id)` 兜底 |
+| 服务器元数据 | DAVx5 fileName→`sync_data5`、etag→`sync_data6`、flags→`sync_data7`、列表归属→`sync_data8`（`sync_data2/3/4` 被 vivo 云占用，05 §2.1） |
+| 待办落点 | `com.vivo.todo` 的 LOCAL 日历（COALESCE 探测，绝不写死 id） |
+| 软删 | 一条 `UPDATE deleted=1`，级联由 vivo 触发器完成（05 §2.3） |
+| `_dirty` 派生 | 契约 `_dirty` = `vivo dirty!=0 AND deleted=0`（软删行不参与上传，防复活） |
+| 重复待办 | 首版不做（字段存在但展示链路未验证） |
+
+## P0 · 基础架子 —— ✅ 代码完成（未构建验证）
+
+| # | 任务 | 状态 |
+|---|---|---|
+| 1 | CI 构建验证（push → Actions 出 debug APK） | ⏳ 待做（代码阶段推迟，见下） |
+| 2 | `ProviderName` 加 `VivoTodo` 枚举 | ✅ `synctools/.../TaskProvider.kt`（排在枚举末尾：装了 jtx/Tasks.org/OpenTasks 的用户不受影响） |
+| 3 | `VivoTodoSyncAdapterService` + `sync_vivotodo.xml` + Manifest 注册 | ✅ `core/.../sync/adapter/SyncAdapterServices.kt`、`core/src/main/res/xml/`、`core/AndroidManifest.xml` |
+| 4 | `SyncDataType.fromAuthority` 分支 | ✅ `core/.../sync/SyncDataType.kt` |
+| 5 | 任务 App 选择 UI 加"vivo 待办" | ✅ `TasksViewModel.kt`、`TasksScreen.kt`、`strings.xml` |
+| 6 | `TasksAppWatcher` 自动选中 | ✅ 零改动自动生效（设备无其他任务 App 时） |
+
+## P1 · 下行：CalDAV → vivo —— ✅ 代码完成（未构建验证）
+
+| # | 任务 | 状态 |
+|---|---|---|
+| 1 | root sqlite3 通道（常驻 `su -M -c sh`、SQL 临时文件、15s 超时、多 su 路径、哨兵协议） | ✅ `core/.../vivotodo/VivoDb.kt` |
+| 2 | sqlite3 二进制部署（assets → filesDir，16KB 对齐版来自取件码项目） | ✅ `core/src/main/assets/sqlite3/` + `VivoDb.ensureBinaries` |
+| 3 | 表结构自适应探测（`pragma_table_info` 比对必需列，缺列报错不写） | ✅ `VivoSchema.verify` |
+| 4 | 列映射与 SQL 构建（INSERT/UPDATE/软删/SELECT，status 0-3↔0/1 转换） | ✅ `core/.../vivotodo/VivoSchema.kt` |
+| 5 | OpenTasks 契约 ContentProvider（tasklists 虚拟行 + tasks CRUD + properties 空实现） | ✅ `core/.../vivotodo/VivoTodoProvider.kt` |
+| 6 | selection 求值器（DAVx5 实际下发的全部 where 形态，白名单在 KDoc） | ✅ `VivoTodoProvider.ContractWhere` |
+| 7 | 诊断（失败信息经 `IllegalStateException` 进 SyncResult） | ✅ P1 用日志 + syncResult 硬错误承载；独立体检页推后 |
+
+**P1 遗留（P2/真机阶段处理）**：
+
+- `properties`（分类/提醒/未知属性）接受插入但不持久化——上传侧会丢这些字段。
+- `forgetETags` 的 null etag 不生效（getAsString 为 null 即跳过）——resync 场景 etag 残留，影响极小。
+- `dtstart`（开始时间）不映射——vivo `Todos` 无对应列（`scheduled_start` 是 AI 排程，语义不同）。
+- `removeNotDirtyMarked`（服务器已删、本地清理）走软删：软删行 dirty=1 会被 `findDeleted`
+  再上传一次 DELETE（服务器 404 可容忍），P2 观察是否产生噪音再决定是否硬删。
+
+## P2 · 上行：vivo → CalDAV —— ✅ 代码顺带完成（未验证）
+
+实现过程中发现：P1 的选择（`_dirty` = vivo `dirty!=0 AND deleted=0`，`_deleted` = `deleted!=0`）
+让 DAVx5 的对账引擎**自动**获得上行能力：
+
+- vivo 用户手动改待办（vivo 云置 `dirty=1`）→ `findDirty` 命中 → 上传 PUT；
+- vivo 用户删待办（`deleted=1`）→ `findDeleted` 命中 → 上传 DELETE；
+- DAVx5 引擎写入（asSyncAdapter 语义，`_dirty=0`）→ 不回声。
+
+**但未真机验证**，P2 验收项保持不变：
+
+| # | 验收 |
+|---|---|
+| 1 | vivo 手动建待办 → 同步 → 服务器出现同一条（UID 对账） |
+| 2 | vivo 勾选完成/删除 → 同步 → 服务器状态一致 |
+| 3 | 两端同改 → 冲突策略生效、无重复条目 |
+| 4 | vivo 云同步开着时，`dirty` 位语义冲突的实测（vivo 云清 dirty 会不会漏上传） |
+
+## P3 · 实时性与打磨 —— ⏳ 未开始
+
+- 变更触发（轮询 `modified > lastSync`，AlarmManager/WorkManager，无常驻服务）
+- vivo 云叠加的用户引导文案
+- 使用文档（日程单客户端原则——真机已是双客户端状态，05 §3）
+- 上游 rebase 例行
+- 远期：重复待办（`rrule`/例外实例）
+
+## 构建与验证计划（用户指示：核心功能完成后询问构建）
+
+1. push 本分支 → GitHub Actions 产 debug APK（上游 workflow 在 fork 自动可用，未验证）
+2. 真机安装（覆盖/并存策略：用户已装 DAVx5 原版连 fncal-workers）
+3. 授权 root（Magisk/KernelSU 给 DAVx5 fork）
+4. 添加账户 → 选"vivo 待办"任务 App → 同步任务日历
+5. 验收 P1/P2 清单

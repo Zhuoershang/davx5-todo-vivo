@@ -94,6 +94,8 @@ fun TasksCard(
     val openTasksInstalled = model.openTasksInstalled
     val openTasksSelected by model.openTasksSelected.collectAsStateWithLifecycle(false)
 
+    val vivoTodoSelected by model.vivoTodoSelected.collectAsStateWithLifecycle(false)
+
     val showAgain by model.showAgain.collectAsStateWithLifecycle(true)
 
     TasksCard(
@@ -103,6 +105,7 @@ fun TasksCard(
         tasksOrgInstalled = tasksOrgInstalled,
         openTasksSelected = openTasksSelected,
         openTasksInstalled = openTasksInstalled,
+        vivoTodoSelected = vivoTodoSelected,
         showAgain = showAgain,
         onSetShowAgain = model::setShowAgain,
         onProviderSelected = { provider ->
@@ -133,6 +136,7 @@ fun TasksCard(
     tasksOrgInstalled: Boolean,
     openTasksSelected: Boolean,
     openTasksInstalled: Boolean,
+    vivoTodoSelected: Boolean = false,
     onProviderSelected: (TaskProvider.ProviderName) -> Unit = {},
     installApp: (String) -> Unit = {},
     showAgain: Boolean,
@@ -200,6 +204,21 @@ fun TasksCard(
                 onToggled = { toggled ->
                     if (toggled) installApp(TaskProvider.ProviderName.OpenTasks.packageName)
                 },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp)
+            )
+
+            RadioWithSwitch(
+                title = stringResource(R.string.intro_tasks_vivo),
+                summary = {
+                    Text(stringResource(R.string.intro_tasks_vivo_info))
+                },
+                isSelected = vivoTodoSelected,
+                isToggled = true,
+                enabled = true,
+                onSelected = { onProviderSelected(TaskProvider.ProviderName.VivoTodo) },
+                onToggled = { },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 12.dp)

@@ -57,6 +57,8 @@
     <string name="intro_tasks_opentasks_info">Doesn\'t seem to be developed anymore – not recommended.</string>
     <string name="intro_tasks_tasks_org">Tasks.org</string>
     <string name="intro_tasks_tasks_org_info"><![CDATA[Some features <a href="https://www.davx5.com/faq/tasks/advanced-task-features">are not supported</a>.]]></string>
+    <string name="intro_tasks_vivo">vivo 待办</string>
+    <string name="intro_tasks_vivo_info"><![CDATA[Sync tasks directly into the vivo/iQOO (OriginOS) system todo app. Requires root; see doc/vivo-todo-sync/.]]></string>
     <string name="intro_tasks_no_app_store">No app store available</string>
     <string name="intro_tasks_dont_show">I don\'t need tasks support.*</string>
     <string name="intro_backups_title">Backups reminder</string>
