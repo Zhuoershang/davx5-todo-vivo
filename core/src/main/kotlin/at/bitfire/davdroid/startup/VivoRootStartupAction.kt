@@ -9,6 +9,7 @@ import at.bitfire.davdroid.di.qualifier.ApplicationScope
 import at.bitfire.davdroid.di.qualifier.IoDispatcher
 import at.bitfire.davdroid.settings.Settings
 import at.bitfire.davdroid.settings.SettingsManager
+import at.bitfire.davdroid.startup.StartupAction.Companion.PRIORITY_DEFAULT
 import at.bitfire.davdroid.ui.NotificationRegistry
 import at.bitfire.davdroid.vivotodo.RootManagers
 import at.bitfire.davdroid.vivotodo.VivoDb

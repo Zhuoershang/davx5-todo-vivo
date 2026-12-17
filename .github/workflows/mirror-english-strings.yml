@@ -13,8 +13,12 @@ concurrency:
   group: mirror-english-strings
   cancel-in-progress: false
 
+# vivo fork: mirroring English strings to bitfireAT/davx5-translations needs an
+# upstream GitHub App token (TRANSLATIONS_APP_ID / TRANSLATIONS_APP_PRIVATE_KEY)
+# which only exists in the upstream repository. Skip this workflow here.
 jobs:
   mirror-english-strings:
+    if: github.repository_owner == 'bitfireAT'
     name: Mirror English strings to davx5-translations
     permissions:
       contents: read
