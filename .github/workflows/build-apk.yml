@@ -43,7 +43,9 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: davx5-todo-vivo-debug-apk
+          # name includes the build number so that old and new artifacts can't be
+          # confused in the artifact list (the APK inside is versioned as well)
+          name: davx5-todo-vivo-debug-apk-r${{ github.run_number }}
           path: app-ose/build/outputs/apk/ose/debug/*.apk
           retention-days: 30
           if-no-files-found: error
