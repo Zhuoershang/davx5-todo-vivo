@@ -423,6 +423,25 @@ class VivoTodoProvider : ContentProvider() {
                 logger.log(Level.WARNING, "could not insert ${newTombstones.size} tombstone(s); will retry", e)
                 return
             }
+            // The sync engine identifies rows by `Tasks._ID`. Without the real
+            // row id, the newly synthesized tombstones would be dropped from
+            // *this* sync pass and the deletion would only be uploaded on the
+            // next sync. Read back the ids that sqlite assigned.
+            try {
+                val uidLiterals = newTombstones.joinToString(",") { row ->
+                    "'" + (row.getAsString(Tasks._UID) ?: "").replace("'", "''") + "'"
+                }
+                val idRows = runSql(appContext,
+                    "SELECT _id, _sync_id FROM Todos WHERE deleted=1 AND _sync_id IN ($uidLiterals);")
+                val idByUid = idRows.associate { it.optString("_sync_id") to it.optLong("_id") }
+                for (row in newTombstones) {
+                    val uid = row.getAsString(Tasks._UID) ?: continue
+                    val id = idByUid[uid]
+                    if (id != null && id > 0) row.put(Tasks._ID, id)
+                }
+            } catch (e: Exception) {
+                logger.log(Level.WARNING, "could not read tombstone row ids; deletion will be uploaded on next sync", e)
+            }
             currentRows += newTombstones
             logger.info("inserted ${newTombstones.size} tombstone(s) for physically deleted todos: " +
                     newTombstones.joinToString { it.getAsString(Tasks._UID) ?: "?" })
