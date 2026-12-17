@@ -9,21 +9,26 @@ import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -42,6 +47,7 @@ import at.bitfire.davdroid.permissions.RequiredPermission
 import at.bitfire.davdroid.ui.composable.AppTheme
 import at.bitfire.davdroid.ui.composable.CardWithImage
 import at.bitfire.davdroid.ui.composable.PermissionSwitchRow
+import at.bitfire.davdroid.vivotodo.RootManagers
 import at.bitfire.synctools.storage.TaskProvider
 import java.util.logging.Level
 import java.util.logging.Logger
@@ -116,10 +122,28 @@ fun PermissionsScreen(
         openTasksAvailable = model.openTasksAvailable,
         tasksOrgAvailable = model.tasksOrgAvailable,
         jtxAvailable = model.jtxAvailable,
+        vivoRoot = VivoRootCardState(
+            granted = model.vivoRootGranted,
+            disabled = model.vivoRootDisabled,
+            manager = model.rootManager
+        ),
+        onEnableVivoRoot = { model.enableVivoRoot() },
+        onDisableVivoRoot = { model.disableVivoRoot() },
         modifier = modifier
     )
 }
 
+
+/**
+ * State of the vivo root permission card (设置 → 应用权限 → Root 权限管理).
+ * `null` hides the card (e.g. in the intro page, where no model drives it).
+ */
+data class VivoRootCardState(
+    /** null = check still running */
+    val granted: Boolean?,
+    val disabled: Boolean,
+    val manager: RootManagers.RootManager?
+)
 
 @Composable
 fun PermissionsScreen(
@@ -128,6 +152,9 @@ fun PermissionsScreen(
     openTasksAvailable: Boolean?,
     tasksOrgAvailable: Boolean?,
     jtxAvailable: Boolean?,
+    vivoRoot: VivoRootCardState? = null,
+    onEnableVivoRoot: () -> Unit = {},
+    onDisableVivoRoot: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -245,6 +272,99 @@ fun PermissionsScreen(
                 onClick = { PermissionUtils.showAppSettings(context) }
             ) {
                 Text(stringResource(R.string.permissions_app_settings))
+            }
+        }
+
+        // 0.9.47 vivo fork: root permission management card. KernelSU has no way for
+        // an app to request root (su is hidden from ungranted apps), so this card
+        // checks the state, guides to the root manager and offers an app-side
+        // kill switch.
+        if (vivoRoot != null)
+            RootCard(
+                granted = vivoRoot.granted,
+                disabled = vivoRoot.disabled,
+                manager = vivoRoot.manager,
+                onEnable = onEnableVivoRoot,
+                onDisable = onDisableVivoRoot,
+                modifier = Modifier
+                    .padding(8.dp)
+                    .padding(bottom = 8.dp)
+            )
+    }
+}
+
+@Composable
+private fun RootCard(
+    granted: Boolean?,
+    disabled: Boolean,
+    manager: RootManagers.RootManager?,
+    onEnable: () -> Unit,
+    onDisable: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val appName = stringResource(R.string.app_name)
+    Card(modifier = modifier) {
+        Column(Modifier.padding(16.dp)) {
+            Text(
+                text = stringResource(R.string.root_card_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+
+            val status = when {
+                disabled -> stringResource(R.string.root_card_status_disabled)
+                granted == null -> stringResource(R.string.root_card_checking)
+                granted -> stringResource(R.string.root_card_status_granted)
+                manager != null -> stringResource(R.string.root_card_status_not_granted, appName)
+                else -> stringResource(R.string.root_card_status_no_manager)
+            }
+            Text(
+                text = status,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.root_card_switch_label),
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = !disabled,
+                    onCheckedChange = { enabled ->
+                        if (enabled) onEnable() else onDisable()
+                    }
+                )
+            }
+
+            if (!disabled && granted == false) {
+                val ctx = LocalContext.current
+                if (manager != null) {
+                    Text(
+                        text = stringResource(R.string.root_card_instructions, appName),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            RootManagers.launchIntent(ctx, manager)?.let {
+                                try {
+                                    ctx.startActivity(it)
+                                } catch (ignored: Exception) {
+                                }
+                            }
+                        },
+                        modifier = Modifier.padding(top = 8.dp)
+                    ) {
+                        Text(stringResource(R.string.root_card_open_manager, manager.label))
+                    }
+                }
             }
         }
     }

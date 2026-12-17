@@ -11,11 +11,22 @@ plugins {
     id("davx5.common-buildconfig")
 }
 
+/**
+ * Per-build identity for the vivo fork: CI passes `-PvivoBuild=<run number>` so that
+ * every debug build has a distinct versionCode (update installs take the normal
+ * upgrade path) and a visible build number in versionName (and the APK file name).
+ *
+ * The base values come from the build-logic submodule (AppVersion).
+ */
+val vivoBuildNumber: Int? = (project.findProperty("vivoBuild") as String?)?.toIntOrNull()
+
 android {
     defaultConfig {
         applicationId = "at.bitfire.davdroid"
 
         // versionCode and versionName are defined in the build-logic submodule (AppVersion)
+        if (vivoBuildNumber != null)
+            versionCode = davx5.buildlogic.AppVersion.CODE + vivoBuildNumber
         base.archivesName = "davx5-$versionCode-$versionName"
 
         /* Android prevents having two apps installed with the same provider authority name. In that case,
@@ -46,7 +57,7 @@ android {
     productFlavors {
         create("ose") {
             dimension = "distribution"
-            versionNameSuffix = "-ose"
+            versionNameSuffix = if (vivoBuildNumber != null) "-ose.$vivoBuildNumber" else "-ose"
         }
     }
 

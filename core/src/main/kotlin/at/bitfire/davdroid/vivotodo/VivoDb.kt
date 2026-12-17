@@ -295,6 +295,60 @@ object VivoDb {
         }
     }
 
+    /**
+     * Quick, side-effect-free check whether `su` grants us root. Unlike
+     * [runSql] this neither deploys the sqlite binaries nor opens the resident
+     * shell; it spawns one short-lived `su -c id` per candidate binary and
+     * looks for `uid=0` on stdout.
+     *
+     * Important for the vivo root UX (see doc/vivo-todo-sync): KernelSU does not
+     * have a request dialog – for ungranted apps the kernel's sucompat layer
+     * hides `su` entirely, so this probe fails immediately (ENOENT) without any
+     * prompt. The only way to grant is manually in the root manager's
+     * "superuser" list.
+     */
+    fun probeRoot(timeoutMs: Long = 3000): Boolean {
+        for (suBin in suBins) {
+            try {
+                val process = ProcessBuilder(suBin, "-c", "id").start()
+                try {
+                    val reader = BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8))
+                    val deadline = System.currentTimeMillis() + timeoutMs
+                    while (true) {
+                        if (System.currentTimeMillis() > deadline) break
+                        val line = reader.readLine() ?: break
+                        if (line.startsWith("uid=0"))
+                            return true
+                        break      // first output line decides (uid=0 … or an error)
+                    }
+                } finally {
+                    process.destroy()
+                }
+            } catch (ignored: Exception) {
+                // this su binary doesn't work for us (not rooted / not granted) – try next
+            }
+        }
+        return false
+    }
+
+    /* App-side root kill switch (设置 → 应用权限 → Root 权限管理). The vivo todo
+     * provider refuses to run any SQL while this is set; revoking the actual
+     * grant must be done in the root manager. */
+    private const val ROOT_PREFS = "vivotodo_root"
+
+    /** true when the user turned root usage off from within the app. */
+    fun isRootDisabled(context: Context): Boolean =
+        context.getSharedPreferences(ROOT_PREFS, Context.MODE_PRIVATE)
+            .getBoolean("disabled", false)
+
+    /** Sets/clears the in-app root kill switch. */
+    fun setRootDisabled(context: Context, disabled: Boolean) {
+        context.getSharedPreferences(ROOT_PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean("disabled", disabled).apply()
+        if (disabled)
+            destroyShell()
+    }
+
     /** API-24 compatible process liveness check ([Process.isAlive] requires API 26). */
     private fun isAlive(process: Process): Boolean =
         try {

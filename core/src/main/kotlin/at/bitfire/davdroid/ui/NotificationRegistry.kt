@@ -52,6 +52,7 @@ class NotificationRegistry @Inject constructor(
         const val NOTIFY_PERMISSIONS = 21
         const val NOTIFY_SELECT_PUSH_DISTRIBUTOR = 22
         const val NOTIFY_ACCOUNTS_CHECK = 23
+        const val NOTIFY_VIVOTODO_ROOT = 24
 
         /**
          * Used in build variants when a [at.bitfire.davdroid.sync.SyncValidator]
@@ -195,6 +196,43 @@ class NotificationRegistry @Inject constructor(
     /** Removes the notification of [notifyAccountsCheck] (when there are no account problems anymore). */
     fun cancelAccountsCheck() {
         NotificationManagerCompat.from(context).cancel(NOTIFY_ACCOUNTS_CHECK)
+    }
+
+    /**
+     * vivo fork: notifies that the root permission (needed by the vivo todo provider) is missing.
+     *
+     * KernelSU revoked grants can happen on every app update (KSU prunes the allowlist when
+     * packages change) and KernelSU has no request dialog, so without this notification the
+     * user would only notice when a sync silently fails.
+     *
+     * @param managerLaunchIntent launch intent of the detected root manager (tap action),
+     * or null to open the app's permissions page instead
+     * @param managerLabel display name of the root manager, e.g. "KernelSU"
+     */
+    fun notifyVivoTodoRoot(managerLaunchIntent: Intent?, managerLabel: String?) {
+        notifyIfPossible(NOTIFY_VIVOTODO_ROOT) { requestCode ->
+            val contentIntent = managerLaunchIntent
+                ?: Intent(context, PermissionsActivity::class.java)
+            NotificationCompat.Builder(context, CHANNEL_SYNC_ERRORS)
+                .setSmallIcon(R.drawable.ic_sync_problem_notify)
+                .setContentTitle(context.getString(R.string.root_notify_title))
+                .setContentText(
+                    context.getString(
+                        R.string.root_notify_text,
+                        managerLabel ?: context.getString(R.string.app_settings_security_app_permissions),
+                        context.getString(R.string.app_name)
+                    )
+                )
+                .setContentIntent(contentIntent.toPendingIntent(context, requestCode))
+                .setOnlyAlertOnce(true)
+                .setAutoCancel(true)
+                .build()
+        }
+    }
+
+    /** Removes the notification of [notifyVivoTodoRoot] (root works again). */
+    fun cancelVivoTodoRoot() {
+        NotificationManagerCompat.from(context).cancel(NOTIFY_VIVOTODO_ROOT)
     }
 
     /**

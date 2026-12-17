@@ -82,12 +82,11 @@ class TasksViewModel @Inject constructor(
     fun selectProvider(provider: TaskProvider.ProviderName) = viewModelScope.launch(ioDispatcher) {
         tasksAppManager.selectProvider(provider)
         if (provider == TaskProvider.ProviderName.VivoTodo) {
-            // Trigger the root grant dialog right now, while the user is in the
-            // foreground: KernelSU/Magisk show the authorization prompt when an
-            // unknown app calls su, but during a background sync the prompt often
-            // can't be shown (manager frozen by aggressive battery management) and
-            // the request just times out. When already granted, this probe is a
-            // quick no-op.
+            // Probe root right now, while the user is in the foreground: on Magisk
+            // this shows the authorization prompt; on KernelSU there is no prompt
+            // (su is hidden from ungranted apps and simply fails) – the root
+            // management card in 设置 → 应用权限 guides to the manager instead.
+            // When already granted, this probe is a quick no-op.
             try {
                 VivoDb.runSql(context, "SELECT 1;")
             } catch (ignored: Exception) {

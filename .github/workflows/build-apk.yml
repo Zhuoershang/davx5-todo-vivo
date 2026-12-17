@@ -23,9 +23,9 @@ jobs:
           submodules: recursive   # translations live in the l10n submodule
       - name: Prepare fixed debug keystore
         # Without this, every build would generate a random debug.keystore on the
-        # ephemeral runner, so every APK would have a different signature:
-        # installing a new build would fail signature verification and drop the
-        # root grant (KernelSU/Magisk record grants by signature).
+        # ephemeral runner, so every APK would have a different signature and
+        # in-place updates (which keep the app data and the KernelSU grant, which
+        # is recorded per package + uid) would be impossible.
         run: |
           mkdir -p $HOME/.android
           echo "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" | base64 -d > $HOME/.android/debug.keystore
@@ -36,7 +36,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6.4.1
 
       - name: Build
-        run: ./gradlew app-ose:assembleDebug
+        # vivoBuild: per-build versionCode/versionName (see app-ose/build.gradle.kts) so that
+        # every APK has a distinct, increasing version – updates install as normal upgrades.
+        run: ./gradlew app-ose:assembleDebug -PvivoBuild=${{ github.run_number }}
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

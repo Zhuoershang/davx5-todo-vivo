@@ -106,6 +106,22 @@
     <string name="permissions_app_settings_hint">If a switch doesn\'t work, use app settings / Permissions.</string>
     <string name="permissions_app_settings">App settings</string>
 
+    <!-- vivo root management (设置 → 应用权限 → Root 权限管理) -->
+    <string name="root_card_title">Root permission (vivo tasks)</string>
+    <string name="root_card_switch_label">Use root</string>
+    <string name="root_card_status_granted">Granted – vivo task sync can run</string>
+    <string name="root_card_status_not_granted">Not granted. Root managers like KernelSU don\'t support requesting root from within an app: open the root manager and allow %s in its superuser list.</string>
+    <string name="root_card_status_no_manager">Not granted and no root manager (KernelSU/Magisk) found</string>
+    <string name="root_card_status_disabled">Disabled in this app. The stored data stays untouched; revoke the grant itself in the root manager.</string>
+    <string name="root_card_open_manager">Open %s</string>
+    <string name="root_card_retry">Check again</string>
+    <string name="root_card_checking">Checking…</string>
+    <string name="root_card_instructions">KernelSU/Magisk › Superuser › allow %s</string>
+
+    <!-- startup notification when root is missing -->
+    <string name="root_notify_title">Root permission missing</string>
+    <string name="root_notify_text">vivo task sync needs root. Tap to open %s and allow %s in its superuser list.</string>
+
     <!-- WifiPermissionsActivity -->
     <string name="wifi_permissions_label">WiFi SSID permissions</string>
     <string name="wifi_permissions_intro">To be able to access the current WiFi name (SSID), these conditions must be met:</string>

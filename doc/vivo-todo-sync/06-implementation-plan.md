@@ -157,3 +157,41 @@ CI 抓到并修复的问题（本机无 kotlinc 无法本地验证的类别）�
   清理掉（本次实测 `测试本地待办` 即此情况）。切换账户时旧账户的任务应视为"服务器已删"。
 - 被删除账户的虚拟列表行（如 `list_1`）仍留在 `vivotodo_lists` 里；因默认列表按
   `active_account` 解析，不影响同步，仅属历史残留。
+
+## 0.9.47 · 版本号、Root 授权体验（2026-12-17）
+
+### 调研结论（KernelSU 源码 + 真机核实）
+
+1. **KSU 无"应用申请 root"机制**：内核 `sucompat` 对未授权 app 直接隐藏 `su`
+   （execve → ENOENT），调 `su` 只会立即失败、不弹任何框；作者 tiann 在
+   issue #1838 明确表示"主动授权比被动弹窗更安全，不会支持"。授权唯一入口：
+   管理器 → 超级用户 → 手动允许。Magisk 才有请求弹窗；KSU 全系
+   （Next/SukiSU/APatch）都没有。`ksu://action` / `ksu://webui` deep link 只给模块用。
+2. **覆盖安装丢授权的根因**：KSU 授权按 (包名, uid) 记录；内核
+   `throne_tracker` 监视 `/data/system/packages.list` 文件事件，任何包变更都会
+   触发"剪枝"——把"此刻不在 packages.list 里"的条目从内核 + `/data/adb/ksu/.allowlist`
+   永久删除。安装 DAVx5 更新本身就触发 packages.list 重写，时序命中竞态窗口时
+   授权被剪掉（真机 v3.3.1-27 每次覆盖安装必现；一加系 issue #2347 为同类）。
+   应用侧无法自愈（被剪后已无 root，改不了 .allowlist）。
+
+### 实现
+
+- **P1 每次构建唯一版本号**：CI 传 `-PvivoBuild=<run_number>`，`app-ose`
+  读取后 `versionCode = AppVersion.CODE + run`、`versionNameSuffix = "-ose.<run>"`。
+- **P2 应用权限页 Root 卡片**（`PermissionsScreen` + `PermissionsViewModel` +
+  `VivoDb.probeRoot()` + `RootManagers`）：
+  - 状态：已授权 / 未授权 / 无管理器 / 应用内停用；onResume 自动复查
+    （用户从 KSU 管理器切回来即自动变绿）
+  - 未授权时显示「打开 KernelSU」按钮（拉起管理器）+ 操作指引
+  - 开关 OFF = 应用内停用（`VivoDb.setRootDisabled` + Provider `wrap()` 闸门，
+    不再产生任何 su 调用）；真正吊销仍在管理器操作
+- **P3 启动通知**：`VivoRootStartupAction` 探测失败且选择了 vivo 待办时发
+  `NOTIFY_VIVOTODO_ROOT` 通知（点击打开管理器），探测成功自动撤销；应用内
+  停用时不打扰。
+
+### 验收（待真机）
+
+1. 新构建 `versionName` 显示 `4.5.23-dev-ose.<构建号>`、`versionCode` 递增
+2. 覆盖安装后若 KSU 授权又被剪掉：打开 app 出现缺 root 通知 → 点按打开
+   KernelSU → 超级用户允许 DAVx5 → 切回 app，应用权限页状态自动变「已授权」
+3. 应用权限页开关 OFF 后同步立即失败（不再调 su），ON 恢复

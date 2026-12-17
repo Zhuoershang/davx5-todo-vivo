@@ -665,6 +665,10 @@ class VivoTodoProvider : ContentProvider() {
 
     /** Converts storage errors into runtime exceptions the sync engine will catch. */
     private fun <T> wrap(uri: Uri, block: () -> T): T = try {
+        // app-side kill switch (设置 → 应用权限 → Root 权限管理): while the user
+        // turned root usage off in the app, we must not spawn su processes at all
+        if (VivoDb.isRootDisabled(appContext))
+            throw VivoTodoException("root usage is disabled in the app settings")
         block()
     } catch (e: VivoTodoException) {
         throw IllegalStateException("vivo todo storage: ${e.message}", e)

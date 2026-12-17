@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  vivo fork only: Chinese translations for the Root permission management card
+  (设置 → 应用权限 → Root 权限管理). Upstream strings come from the l10n submodule.
+-->
+<resources>
+    <string name="root_card_title">Root 权限（vivo 待办）</string>
+    <string name="root_card_switch_label">允许使用 Root</string>
+    <string name="root_card_status_granted">已授权，vivo 待办同步可用</string>
+    <string name="root_card_status_not_granted">未授权。KernelSU 等 Root 管理器不支持在应用内直接申请 Root：请打开 Root 管理器，在「超级用户」中允许 %s。</string>
+    <string name="root_card_status_no_manager">未授权，且未找到 Root 管理器（KernelSU/Magisk）</string>
+    <string name="root_card_status_disabled">已在应用内停用。已同步的数据不受影响；如需彻底吊销授权，请在 Root 管理器中关闭。</string>
+    <string name="root_card_open_manager">打开 %s</string>
+    <string name="root_card_retry">重新检测</string>
+    <string name="root_card_checking">检测中…</string>
+    <string name="root_card_instructions">KernelSU/Magisk › 超级用户 › 允许 %s</string>
+
+    <string name="root_notify_title">缺少 Root 权限</string>
+    <string name="root_notify_text">vivo 待办同步需要 Root。点按打开 %s，在「超级用户」中允许 %s。</string>
+</resources>
