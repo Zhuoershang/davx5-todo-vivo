@@ -121,3 +121,39 @@ CI 抓到并修复的问题（本机无 kotlinc 无法本地验证的类别）�
 3. 添加账户（或沿用原版已有账户）→ 任务 App 选"vivo 待办"（设备无其他任务 App
    时自动选中）→ 同步 fncal-workers 的任务日历
 4. 验收清单见上文 P1/P2 表
+
+## 真机验收记录（2026-12-17）
+
+### 已通过
+
+| 场景 | 结果 | 证据 |
+|---|---|---|
+| 服务器 → vivo 下行 | ✓ | `Found remote resource …` → 插入 `Todos`，`sync_data5/6` 落库 |
+| vivo 新建 → 服务器上行 | ✓ | `Uploading new resource 28/29 → <uid>.ics`，服务器 `201 Created` |
+| 地址含换行 | ✓ | `LOCATION:朗诗·未来街区\n陕西省西安市未央区…`（RFC 5545 转义） |
+| 完成状态 | ✓ | `STATUS:COMPLETED` ↔ `Todos.status=1` |
+| 签名稳定 | ✓ | 固定 debug keystore（GitHub Secrets），覆盖安装不再掉 KSU 授权 |
+| 主动 root 授权 | ✓ | 选择"vivo 待办"/App 启动时前台探测（`VivoRootStartupAction`） |
+
+### 本轮修复的两个真机问题
+
+1. **换账户后本地新建待办不上传**（`ede426f4a`）
+   - 根因：vivo 新建的待办 `sync_data8 IS NULL`，旧代码回退到"第一个虚拟列表"，
+     而该列表属于上一个账户；DAVx5 只查询当前账户列表（`list_id=?`），任务永远不可见。
+   - 修复：记录 DAVx5 每次任务同步开头查询的账户（`active_account`），无归属任务
+     映射到该账户最新的已绑定列表；归属已删除列表的任务同样回退。
+   - 验证：`active tasks account is now admin@…`；`(_dirty)…list_id=2` 命中 2 条；
+     `Sent 2 record(s) to server`。
+
+2. **墓碑清理失效**（`ede426f4a`）
+   - 根因：`selectById` 带 `deleted=0`，永远查不到墓碑行 → 删除上传后墓碑残留。
+   - 修复：新增 `selectAnyById`（不过滤 deleted），精确移除 known 记录。
+   - 另外墓碑 INSERT 改为失败不阻塞同步（记日志、下次重试），`calendar_id` 用兜底表达式。
+
+### 已知边界（非缺陷，行为符合同步语义）
+
+- 旧账户时期已同步过的任务（有 `sync_data5` 但服务器新账户集合里没有该文件名），
+  首次与新账户同步时会被 `Deleting entries which are not present remotely anymore`
+  清理掉（本次实测 `测试本地待办` 即此情况）。切换账户时旧账户的任务应视为"服务器已删"。
+- 被删除账户的虚拟列表行（如 `list_1`）仍留在 `vivotodo_lists` 里；因默认列表按
+  `active_account` 解析，不影响同步，仅属历史残留。
