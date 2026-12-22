@@ -74,7 +74,11 @@ class TasksSyncManager @AssistedInject constructor(
     }
 
 
-    override fun syncAlgorithm(capabilities: WebDavCollection.Capabilities) = SyncAlgorithm.PROPFIND_REPORT
+    override fun syncAlgorithm(capabilities: WebDavCollection.Capabilities) =
+        if (capabilities.canCollectionSync)
+            SyncAlgorithm.COLLECTION_SYNC
+        else
+            SyncAlgorithm.PROPFIND_REPORT
 
     override suspend fun generateUpload(resource: LocalTask, capabilities: WebDavCollection.Capabilities): GeneratedResource {
         val localTask = resource.taskAndExceptions
