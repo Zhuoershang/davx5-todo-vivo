@@ -8,6 +8,10 @@ import android.content.ContentValues
 import android.content.Context
 import at.bitfire.davdroid.vivotodo.VivoDb.runSql
 import org.dmfs.tasks.contract.TaskContract.Tasks
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.util.TimeZone
 import java.util.logging.Logger
 
 /**
@@ -154,6 +158,24 @@ object VivoSchema {
                 "Todos table is missing columns (OriginOS update?): ${missing.joinToString()}")
         verified = true
         logger.fine("vivo Todos schema verified")
+        // Repair rows written by older builds that only maintained `Todos`
+        // (+ Calendar rows created elsewhere): keep the redundant instance
+        // state in sync so vivo's date views show the right status/date.
+        if (present.containsAll(setOf("status", "completed_date", "calendar_id"))) {
+            try {
+                runSql(context,
+                    "UPDATE TodoInstances SET" +
+                            " status=COALESCE((SELECT t.status FROM Todos t WHERE t._id=TodoInstances.todo_id), status)," +
+                            " completed_date=(SELECT t.completed_date FROM Todos t WHERE t._id=TodoInstances.todo_id)," +
+                            " calendar_id=COALESCE((SELECT t.calendar_id FROM Todos t WHERE t._id=TodoInstances.todo_id), calendar_id)" +
+                            " WHERE EXISTS (SELECT 1 FROM Todos t WHERE t._id=TodoInstances.todo_id" +
+                            " AND (t.status != TodoInstances.status" +
+                            " OR COALESCE(t.completed_date,-1) != COALESCE(TodoInstances.completed_date,-1)" +
+                            " OR t.calendar_id != COALESCE(TodoInstances.calendar_id,-1)));")
+            } catch (e: Exception) {
+                logger.log(java.util.logging.Level.WARNING, "could not reconcile TodoInstances", e)
+            }
+        }
     }
 
     // ---- SQL builders ----
@@ -169,6 +191,98 @@ object VivoSchema {
     }
 
     private val nowMs = "strftime('%s','now')*1000"
+
+    // ---- TodoInstances maintenance (vivo calendar date views read this table) ----
+
+    /** Derived row fields for `TodoInstances` (see doc/vivo-todo-sync/05). */
+    private data class InstanceTimes(
+        val begin: Long,
+        val end: Long,
+        val startDay: Long,
+        val endDay: Long,
+        val startMinute: Int,
+        val endMinute: Int
+    )
+
+    private fun resolveZone(timeZone: String?): ZoneId {
+        if (timeZone.isNullOrBlank()) return ZoneOffset.UTC
+        return try {
+            ZoneId.of(timeZone)
+        } catch (_: Exception) {
+            try {
+                TimeZone.getTimeZone(timeZone).toZoneId()
+            } catch (_: Exception) {
+                ZoneOffset.UTC
+            }
+        }
+    }
+
+    /**
+     * vivo stores instance times in both epoch ms (`begin`/`end`) and
+     * wall-clock parts in the todo's time zone (Julian day + minute of day).
+     * All-day todos use UTC dates with `start_minute=0`, `end_minute=1440`, and
+     * `end=begin+1d`; timed todos are point events (`begin=end=due_date`).
+     */
+    private fun instanceTimes(due: Long, allDay: Boolean, timeZone: String?): InstanceTimes {
+        if (allDay) {
+            val date = Instant.ofEpochMilli(due).atZone(ZoneOffset.UTC).toLocalDate()
+            val julianDay = date.toEpochDay() + 2440588L
+            return InstanceTimes(due, due + 86_400_000L, julianDay, julianDay, 0, 1440)
+        }
+        val local = Instant.ofEpochMilli(due).atZone(resolveZone(timeZone))
+        val julianDay = local.toLocalDate().toEpochDay() + 2440588L
+        val minutes = local.hour * 60 + local.minute
+        return InstanceTimes(due, due, julianDay, julianDay, minutes, minutes)
+    }
+
+    private fun instanceUpdateSql(
+        id: Long,
+        due: Long?,
+        allDay: Boolean,
+        timeZone: String?,
+        calendarId: Long?,
+        status: Long,
+        completed: Long?
+    ): String {
+        if (due == null) return "DELETE FROM TodoInstances WHERE todo_id=$id;"
+        val times = instanceTimes(due, allDay, timeZone)
+        val calendarExpr = calendarId?.toString() ?: "(SELECT calendar_id FROM Todos WHERE _id=$id)"
+        val completedSql = sqlValue(completed)
+        return "UPDATE TodoInstances SET calendar_id=$calendarExpr, begin=${times.begin}, end=${times.end}," +
+                " start_day=${times.startDay}, end_day=${times.endDay}," +
+                " start_minute=${times.startMinute}, end_minute=${times.endMinute}," +
+                " status=$status, completed_date=$completedSql WHERE todo_id=$id;" +
+                "INSERT INTO TodoInstances (todo_id, calendar_id, begin, end, start_day, end_day," +
+                " start_minute, end_minute, status, completed_date)" +
+                " SELECT $id, $calendarExpr, ${times.begin}, ${times.end}, ${times.startDay}, ${times.endDay}," +
+                " ${times.startMinute}, ${times.endMinute}, $status, $completedSql" +
+                " WHERE NOT EXISTS (SELECT 1 FROM TodoInstances WHERE todo_id=$id);"
+    }
+
+    private data class TodoInstanceState(
+        val due: Long?,
+        val allDay: Boolean,
+        val timeZone: String?,
+        val status: Long,
+        val completed: Long?,
+        val calendarId: Long?
+    )
+
+    private fun readTodoInstanceState(context: Context, id: Long): TodoInstanceState? {
+        val rows = runSql(context,
+            "SELECT due_date, is_all_day, time_zone, status, completed_date, calendar_id" +
+                    " FROM Todos WHERE _id=$id LIMIT 1;")
+        val row = rows.firstOrNull() ?: return null
+        fun opt(col: String): String? = if (row.isNull(col)) null else row.optString(col)
+        return TodoInstanceState(
+            due = opt("due_date")?.toLongOrNull(),
+            allDay = (opt("is_all_day")?.toIntOrNull() ?: 0) != 0,
+            timeZone = opt("time_zone"),
+            status = opt("status")?.toLongOrNull() ?: 0L,
+            completed = opt("completed_date")?.toLongOrNull(),
+            calendarId = opt("calendar_id")?.toLongOrNull()
+        )
+    }
 
     /** Resolves the vivo calendar id that todos are written to (never hard-coded). */
     private fun calendarIdExpr(): String =
@@ -221,20 +335,24 @@ object VivoSchema {
         put("priority", values.getAsInteger(Tasks.PRIORITY) ?: 0)
 
         val contractStatus = values.getAsInteger(Tasks.STATUS)?.toLong()
-        put("status", statusToVivo(contractStatus))
+        val status = statusToVivo(contractStatus)
+        put("status", status)
 
         val due = values.getAsLong(Tasks.DUE)
         put("due_date", due)
-        put("completed_date",
-            if (contractStatus == Tasks.STATUS_COMPLETED.toLong())
-                values.getAsLong(Tasks.COMPLETED) ?: System.currentTimeMillis()
-            else
-                null)
+        val completedAt = if (contractStatus == Tasks.STATUS_COMPLETED.toLong())
+            values.getAsLong(Tasks.COMPLETED) ?: System.currentTimeMillis()
+        else
+            null
+        put("completed_date", completedAt)
 
         putExpr("calendar_id", "(${calendarIdExpr()})")
         putExpr("sort_order", "(SELECT COALESCE(MAX(sort_order),0)+1 FROM Todos WHERE deleted=0)")
-        put("is_all_day", if (due != null && due % 86400000L == 0L) 1 else 0)
-        put("time_zone", values.getAsString(Tasks.TZ) ?: "UTC")
+        val allDay = values.getAsInteger(Tasks.IS_ALLDAY)?.let { it != 0 }
+            ?: (due != null && due % 86400000L == 0L)
+        val timeZone = values.getAsString(Tasks.TZ) ?: "UTC"
+        put("is_all_day", if (allDay) 1 else 0)
+        put("time_zone", timeZone)
 
         val created = values.getAsLong(Tasks.CREATED)
         if (created != null) put("created", created) else putExpr("created", nowMs)
@@ -253,17 +371,31 @@ object VivoSchema {
         // not be re-uploaded as a local change
         putExpr("sync_data9", nowMs)
 
+        val instanceSql = if (due != null) {
+            val times = instanceTimes(due, allDay, timeZone)
+            val completedSql = sqlValue(completedAt)
+            // SELECT from the just-inserted Todos row: reads _id + calendar_id in one
+            // place while last_insert_rowid() still refers to the Todos insert.
+            "INSERT INTO TodoInstances (todo_id, calendar_id, begin, end, start_day, end_day," +
+                    " start_minute, end_minute, status, completed_date)" +
+                    " SELECT _id, calendar_id, ${times.begin}, ${times.end}, ${times.startDay}, ${times.endDay}," +
+                    " ${times.startMinute}, ${times.endMinute}, $status, $completedSql" +
+                    " FROM Todos WHERE _id=last_insert_rowid();"
+        } else ""
+
         return "BEGIN IMMEDIATE;" +
                 "INSERT INTO Todos (${cols.joinToString()}) VALUES (${vals.joinToString()});" +
                 "SELECT last_insert_rowid();" +
+                instanceSql +
                 "COMMIT;"
     }
 
     /**
      * Builds an UPDATE statement for the given row id from contract values.
-     * Only maps columns that are present in [values].
+     * Only maps columns that are present in [values]. Also keeps vivo's
+     * `TodoInstances` table (status/completed/date parts) in sync.
      */
-    fun update(id: Long, values: ContentValues): String {
+    fun update(context: Context, id: Long, values: ContentValues): String {
         val contentSets = mutableListOf<String>()
         val bookkeepingSets = mutableListOf<String>()
 
@@ -272,20 +404,43 @@ object VivoSchema {
         values.getAsString(Tasks.LOCATION)?.let { contentSets += "location=${sqlValue(it)}" }
         values.getAsInteger(Tasks.PRIORITY)?.let { contentSets += "priority=${sqlValue(it)}" }
 
-        if (values.containsKey(Tasks.STATUS)) {
+        val statusProvided = values.containsKey(Tasks.STATUS)
+        var effectiveStatus: Long? = null
+        var effectiveCompleted: Long? = null
+        if (statusProvided) {
             val contractStatus = values.getAsInteger(Tasks.STATUS)?.toLong()
-            contentSets += "status=${sqlValue(statusToVivo(contractStatus))}"
+            effectiveStatus = statusToVivo(contractStatus)
+            contentSets += "status=${sqlValue(effectiveStatus)}"
             if (contractStatus == Tasks.STATUS_COMPLETED.toLong()) {
-                val completedAt = values.getAsLong(Tasks.COMPLETED)
+                effectiveCompleted = values.getAsLong(Tasks.COMPLETED)
                     ?: System.currentTimeMillis()
-                contentSets += "completed_date=${sqlValue(completedAt)}"
+                contentSets += "completed_date=${sqlValue(effectiveCompleted)}"
             } else {
+                effectiveCompleted = null
                 contentSets += "completed_date=NULL"
             }
         }
 
-        values.getAsLong(Tasks.DUE)?.let { contentSets += "due_date=${sqlValue(it)}" }
-        values.getAsString(Tasks.TZ)?.let { contentSets += "time_zone=${sqlValue(it)}" }
+        val dueProvided = values.containsKey(Tasks.DUE)
+        val dueValue = if (dueProvided) values.getAsLong(Tasks.DUE) else null
+        if (dueProvided)
+            contentSets += if (dueValue != null) "due_date=${sqlValue(dueValue)}" else "due_date=NULL"
+
+        val allDayProvided = values.containsKey(Tasks.IS_ALLDAY) && values.get(Tasks.IS_ALLDAY) != null
+        val allDayValue: Boolean? = if (allDayProvided) {
+            val v = if ((values.getAsInteger(Tasks.IS_ALLDAY) ?: 0) != 0) 1 else 0
+            contentSets += "is_all_day=$v"
+            v != 0
+        } else null
+
+        val tzProvided = values.containsKey(Tasks.TZ)
+        val tzValue = if (tzProvided) values.getAsString(Tasks.TZ) else null
+        if (tzProvided && tzValue != null) contentSets += "time_zone=${sqlValue(tzValue)}"
+        // All-day todos don't carry a wall-clock zone; keep vivo's snapshot
+        // convention (`UTC`) when the sync layer clears TZ for an all-day value.
+        if (allDayProvided && allDayValue == true && tzValue == null)
+            contentSets += "time_zone='UTC'"
+
         values.getAsString(Tasks._UID)?.let { contentSets += "_sync_id=${sqlValue(it)}" }
 
         // sync engine bookkeeping (does not change the row content)
@@ -296,6 +451,35 @@ object VivoSchema {
         values.getAsInteger(Tasks.SYNC_VERSION)?.let { bookkeepingSets += "sync_version=${sqlValue(it)}" }
         // NOTE: we intentionally never touch the vivo `dirty` column – it belongs
         // to vivo's own cloud sync. Our dirty state lives in sync_data9.
+
+        val dateRelevant = dueProvided || allDayProvided || (tzProvided && tzValue != null)
+        var instanceSql = ""
+        if (contentSets.isNotEmpty()) {
+            if (dateRelevant) {
+                val existing = readTodoInstanceState(context, id) ?: return ""
+                val effectiveDue = if (dueProvided) dueValue else existing.due
+                val effectiveAllDay = allDayValue ?: existing.allDay
+                val effectiveTz = when {
+                    tzValue != null -> tzValue
+                    allDayValue == true -> "UTC"
+                    else -> existing.timeZone ?: "UTC"
+                }
+                val finalStatus = effectiveStatus ?: existing.status
+                val finalCompleted = if (statusProvided) effectiveCompleted else existing.completed
+                instanceSql = instanceUpdateSql(
+                    id = id,
+                    due = effectiveDue,
+                    allDay = effectiveAllDay,
+                    timeZone = effectiveTz,
+                    calendarId = existing.calendarId,
+                    status = finalStatus,
+                    completed = finalCompleted
+                )
+            } else if (statusProvided) {
+                instanceSql = "UPDATE TodoInstances SET status=${sqlValue(effectiveStatus ?: 0L)}," +
+                        " completed_date=${sqlValue(effectiveCompleted)} WHERE todo_id=$id;"
+            }
+        }
 
         val sets = mutableListOf<String>()
         sets += contentSets
@@ -315,7 +499,9 @@ object VivoSchema {
         if (sets.isEmpty())
             return ""   // nothing to do
 
-        return "BEGIN IMMEDIATE;UPDATE Todos SET ${sets.joinToString()} WHERE _id=$id;COMMIT;"
+        return "BEGIN IMMEDIATE;UPDATE Todos SET ${sets.joinToString()} WHERE _id=$id;" +
+                instanceSql +
+                "COMMIT;"
     }
 
     /**

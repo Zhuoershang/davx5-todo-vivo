@@ -547,9 +547,12 @@ class VivoTodoProvider : ContentProvider() {
     }
 
     private fun updateTaskRow(id: Long, values: ContentValues) {
-        val sql = VivoSchema.update(id, values)
-        if (sql.isNotEmpty())
+        val sql = VivoSchema.update(appContext, id, values)
+        if (sql.isNotEmpty()) {
             runSql(appContext, sql)
+            notifyChange(taskUri(id))
+            notifyChange(Tasks.getContentUri(AUTHORITY))
+        }
     }
 
     private fun updateTasks(selection: String?, selectionArgs: Array<String>?, values: ContentValues): Int {
