@@ -158,25 +158,113 @@ object VivoSchema {
                 "Todos table is missing columns (OriginOS update?): ${missing.joinToString()}")
         verified = true
         logger.fine("vivo Todos schema verified")
-        // Repair rows written by older builds that only maintained `Todos`
-        // (+ Calendar rows created elsewhere): keep the redundant instance
-        // state in sync so vivo's date views show the right status/date.
-        if (present.containsAll(setOf("status", "completed_date", "calendar_id"))) {
-            try {
-                runSql(context,
-                    "UPDATE TodoInstances SET" +
-                            " status=COALESCE((SELECT t.status FROM Todos t WHERE t._id=TodoInstances.todo_id), status)," +
-                            " completed_date=(SELECT t.completed_date FROM Todos t WHERE t._id=TodoInstances.todo_id)," +
-                            " calendar_id=COALESCE((SELECT t.calendar_id FROM Todos t WHERE t._id=TodoInstances.todo_id), calendar_id)" +
-                            " WHERE EXISTS (SELECT 1 FROM Todos t WHERE t._id=TodoInstances.todo_id" +
-                            " AND (t.status != TodoInstances.status" +
-                            " OR COALESCE(t.completed_date,-1) != COALESCE(TodoInstances.completed_date,-1)" +
-                            " OR t.calendar_id != COALESCE(TodoInstances.calendar_id,-1)));")
-            } catch (e: Exception) {
-                logger.log(java.util.logging.Level.WARNING, "could not reconcile TodoInstances", e)
+        // Repair rows written by older builds that only maintained `Todos`,
+        // and re-create instances wiped by vivo's own todo sync.
+        repairInstances(context)
+    }
+
+    /**
+     * Keeps `TodoInstances` in sync with every live `Todos` row: inserts
+     * missing instances (recomputing times/status/completed/calendar_id),
+     * updates drifted rows, and removes orphan instances.
+     *
+     * vivo's own todo sync can delete instances of externally written todos
+     * (observed 2026-12-26: all 17 DAVx5 rows lost their instances while a
+     * newly created vivo todo kept its own), which makes those todos vanish
+     * from vivo's calendar date views even though `Todos` is intact. Called
+     * on provider init and at the start of every tasks sync.
+     */
+    fun repairInstances(context: Context) {
+        val todoRows = try {
+            runSql(context,
+                "SELECT _id, due_date, is_all_day, time_zone, status, completed_date, calendar_id" +
+                        " FROM Todos WHERE deleted=0;")
+        } catch (e: Exception) {
+            logger.log(java.util.logging.Level.WARNING, "could not read Todos for instance repair", e)
+            return
+        }
+        val instanceRows = try {
+            runSql(context,
+                "SELECT todo_id, calendar_id, begin, end, start_day, end_day," +
+                        " start_minute, end_minute, status, completed_date FROM TodoInstances;")
+        } catch (e: Exception) {
+            logger.log(java.util.logging.Level.WARNING, "could not read TodoInstances for instance repair", e)
+            return
+        }
+        val instances = mutableMapOf<Long, InstanceRow>()
+        for (row in instanceRows) {
+            val todoId = longOf(row, "todo_id") ?: continue
+            instances[todoId] = InstanceRow(
+                calendarId = longOf(row, "calendar_id"),
+                begin = longOf(row, "begin"),
+                end = longOf(row, "end"),
+                startDay = longOf(row, "start_day"),
+                endDay = longOf(row, "end_day"),
+                startMinute = longOf(row, "start_minute"),
+                endMinute = longOf(row, "end_minute"),
+                status = longOf(row, "status"),
+                completed = longOf(row, "completed_date")
+            )
+        }
+        val statements = mutableListOf<String>()
+        val liveIds = mutableSetOf<Long>()
+        for (row in todoRows) {
+            val id = longOf(row, "_id") ?: continue
+            liveIds += id
+            val due = longOf(row, "due_date")
+            val current = instances[id]
+            if (due == null) {
+                if (current != null) statements += "DELETE FROM TodoInstances WHERE todo_id=$id;"
+                continue
+            }
+            val allDay = (textOf(row, "is_all_day")?.toIntOrNull() ?: 0) != 0
+            val timeZone = textOf(row, "time_zone")
+            val status = longOf(row, "status") ?: 0L
+            val completed = longOf(row, "completed_date")
+            val calendarId = longOf(row, "calendar_id")
+            val times = instanceTimes(due, allDay, timeZone)
+            val expectedCalendar = calendarId ?: current?.calendarId
+            val matches = current != null
+                    && (expectedCalendar == null || current.calendarId == expectedCalendar)
+                    && current.begin == times.begin
+                    && current.end == times.end
+                    && current.startDay == times.startDay
+                    && current.endDay == times.endDay
+                    && current.startMinute == times.startMinute.toLong()
+                    && current.endMinute == times.endMinute.toLong()
+                    && current.status == status
+                    && current.completed == completed
+            if (!matches) {
+                statements += instanceUpdateSql(
+                    id = id, due = due, allDay = allDay, timeZone = timeZone,
+                    calendarId = calendarId, status = status, completed = completed
+                )
             }
         }
+        for (id in instances.keys) {
+            if (id !in liveIds) statements += "DELETE FROM TodoInstances WHERE todo_id=$id;"
+        }
+        if (statements.isEmpty()) return
+        try {
+            runSql(context, "BEGIN IMMEDIATE;" + statements.joinToString("") + "COMMIT;")
+            logger.info("repaired TodoInstances (${statements.size} statements)")
+        } catch (e: Exception) {
+            logger.log(java.util.logging.Level.WARNING, "could not repair TodoInstances", e)
+        }
     }
+
+    private fun textOf(row: org.json.JSONObject, col: String): String? =
+        if (row.isNull(col)) null else row.optString(col)
+
+    private fun longOf(row: org.json.JSONObject, col: String): Long? =
+        textOf(row, col)?.toLongOrNull()
+
+    private data class InstanceRow(
+        val calendarId: Long?, val begin: Long?, val end: Long?,
+        val startDay: Long?, val endDay: Long?,
+        val startMinute: Long?, val endMinute: Long?,
+        val status: Long?, val completed: Long?
+    )
 
     // ---- SQL builders ----
 
@@ -476,8 +564,16 @@ object VivoSchema {
                     completed = finalCompleted
                 )
             } else if (statusProvided) {
-                instanceSql = "UPDATE TodoInstances SET status=${sqlValue(effectiveStatus ?: 0L)}," +
-                        " completed_date=${sqlValue(effectiveCompleted)} WHERE todo_id=$id;"
+                val existing = readTodoInstanceState(context, id) ?: return ""
+                instanceSql = instanceUpdateSql(
+                    id = id,
+                    due = existing.due,
+                    allDay = existing.allDay,
+                    timeZone = existing.timeZone,
+                    calendarId = existing.calendarId,
+                    status = effectiveStatus ?: existing.status,
+                    completed = effectiveCompleted
+                )
             }
         }
 

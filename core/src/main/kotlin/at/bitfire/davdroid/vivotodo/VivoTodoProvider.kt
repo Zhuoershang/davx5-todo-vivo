@@ -190,6 +190,10 @@ class VivoTodoProvider : ContentProvider() {
     )
 
     private fun queryTaskLists(uri: Uri, projection: Array<String>?, selection: String?, selectionArgs: Array<String>?): Cursor {
+        // DAVx5 queries task lists at the beginning of every tasks sync: use that
+        // hook to repair TodoInstances wiped by vivo's own todo sync.
+        VivoSchema.repairInstances(appContext)
+
         val accountName = uri.getQueryParameter(TaskContract.ACCOUNT_NAME)
         val accountType = uri.getQueryParameter(TaskContract.ACCOUNT_TYPE)
 
